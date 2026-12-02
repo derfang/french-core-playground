@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "path": "~/.gemini/project-plugins",
+      "include_only": [
+        "flutter-project",
+        "firebase",
+        "android-cli-project"
+      ]
+    }
+  ]
+}

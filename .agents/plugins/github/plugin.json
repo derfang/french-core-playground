@@ -1,0 +1,4 @@
+{
+  "name": "github",
+  "description": "Workspace-scoped GitHub MCP server powered by @modelcontextprotocol/server-github and local gh CLI auth."
+}

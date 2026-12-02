@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "github": {
+      "command": "node",
+      "args": [
+        ".agents/plugins/github/launch_github_mcp.mjs"
+      ]
+    }
+  }
+}
