@@ -11,6 +11,7 @@ on:
         options:
           - all
           - android
+          - android-arm64
           - android-debug
           - windows
       publish_release:
@@ -28,7 +29,7 @@ permissions:
 jobs:
   build-android:
     name: Build Android (APK)
-    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'android-debug'
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'android-arm64' || inputs.platform == 'android-debug'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -69,12 +70,16 @@ jobs:
         if: inputs.platform == 'android-debug'
         run: flutter build apk --debug
 
+      - name: Build arm64-v8a Release APK
+        if: inputs.platform == 'android-arm64'
+        run: flutter build apk --release --target-platform android-arm64
+
       - name: Build Universal Release APK
-        if: inputs.platform != 'android-debug'
+        if: inputs.platform != 'android-debug' && inputs.platform != 'android-arm64'
         run: flutter build apk --release
 
       - name: Build Split Release APKs per ABI
-        if: inputs.platform != 'android-debug'
+        if: inputs.platform != 'android-debug' && inputs.platform != 'android-arm64'
         run: flutter build apk --release --split-per-abi
 
       - name: Package Android Artifacts
@@ -82,6 +87,8 @@ jobs:
           mkdir -p releases/Android
           if [ "${{ inputs.platform }}" = "android-debug" ]; then
             cp build/app/outputs/flutter-apk/app-debug.apk releases/Android/app-debug.apk
+          elif [ "${{ inputs.platform }}" = "android-arm64" ]; then
+            cp build/app/outputs/flutter-apk/app-release.apk releases/Android/FrenchCorePlayground-arm64-v8a.apk
           else
             cp build/app/outputs/flutter-apk/app-release.apk releases/Android/app-release.apk
             cp build/app/outputs/flutter-apk/app-release.apk releases/Android/FrenchCorePlayground-Universal.apk
