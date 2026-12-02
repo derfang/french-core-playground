@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""
+export_bundle.py — Phase 1 Step 5: Export Local Flutter Assets & Audit
+
+Exports `data_cache/master_fr.db` into `assets/` for local-first Flutter development:
+  - assets/word_dictionary.json         (startup dictionary index)
+  - assets/data/frequency_ranking.json  (ordered word IDs by frequency)
+  - assets/data/lemma_map.json          (inflected form -> word ID for HighlightText)
+  - assets/lists/*.json                 (starter French curriculums)
+  - assets/words/{id}.json              (1,000 per-word rich JSONs matching WordData)
+"""
+
+import json
+import os
+import sqlite3
+import uuid
+
+DB_PATH = "data_cache/master_fr.db"
+ASSETS_DIR = "assets"
+
+
+def main():
+    os.makedirs(f"{ASSETS_DIR}/data", exist_ok=True)
+    os.makedirs(f"{ASSETS_DIR}/lists", exist_ok=True)
+    os.makedirs(f"{ASSETS_DIR}/words", exist_ok=True)
+
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    words = cur.execute(
+        """
+        SELECT id, lemma, folded, rank, primary_pos, primary_pos_fr, gender, badge, ipa, short_meaning
+        FROM words
+        ORDER BY rank
+        """
+    ).fetchall()
+
+    dict_entries = []
+    freq_ids = []
+
+    verb_ids = []
+    noun_ids = []
+    homophone_ids = []
+
+    words_without_examples = 0
+    total_senses_exported = 0
+
+    for wid, lemma, folded, rank, p_pos, p_pos_fr, gender, badge, ipa, short_m in words:
+        dict_entries.append(
+            {
+                "i": wid,
+                "w": lemma,
+                "f": folded,
+                "m": short_m,
+                "g": badge,
+                "ipa": ipa,
+            }
+        )
+        freq_ids.append(wid)
+
+        if p_pos_fr == "verbe":
+            verb_ids.append(wid)
+        if p_pos_fr == "nom" and gender in ("m", "f", "mf"):
+            noun_ids.append(wid)
+
+        # Fetch senses
+        senses_rows = cur.execute(
+            """
+            SELECT sense_index, pos_fr, gender, definition, examples_json, best_example,
+                   register, domain, region, synonyms_json, antonyms_json
+            FROM word_senses
+            WHERE word_id = ?
+            ORDER BY sense_index
+            """,
+            (wid,),
+        ).fetchall()
+
+        # Fetch relations
+        rel = cur.execute(
+            """
+            SELECT synonyms_json, antonyms_json, homophones_json, expressions_json, derived_json
+            FROM word_relations WHERE word_id = ?
+            """,
+            (wid,),
+        ).fetchone()
+        syns_rel = json.loads(rel[0]) if rel and rel[0] else []
+        ants_rel = json.loads(rel[1]) if rel and rel[1] else []
+        homophones = json.loads(rel[2]) if rel and rel[2] else []
+        exprs = json.loads(rel[3]) if rel and rel[3] else []
+        derived = json.loads(rel[4]) if rel and rel[4] else []
+
+        if homophones:
+            homophone_ids.append(wid)
+
+        # Fetch Tatoeba audio sentences
+        audio_rows = cur.execute(
+            """
+            SELECT tatoeba_id, text, audio_url, speaker
+            FROM word_audio_sentences WHERE word_id = ?
+            """,
+            (wid,),
+        ).fetchall()
+
+        senses_json = []
+        has_any_example = False
+        for s_idx, pos_fr, g, defn, exs_str, best_ex, reg, dom, region, s_syns, s_ants in senses_rows:
+            ex_text = best_ex or ""
+            if not ex_text and audio_rows and s_idx == 0:
+                ex_text = audio_rows[0][1]
+            if ex_text:
+                has_any_example = True
+
+            ty_label = pos_fr or ""
+            if pos_fr == "nom" and g in ("m", "f", "mf"):
+                ty_label = f"nom ({'masculin' if g=='m' else 'féminin' if g=='f' else 'm./f.'})"
+
+            sy_list = json.loads(s_syns) if s_syns else []
+            op_list = json.loads(s_ants) if s_ants else []
+            if s_idx == 0:
+                if not sy_list:
+                    sy_list = syns_rel
+                if not op_list:
+                    op_list = ants_rel
+
+            senses_json.append(
+                {
+                    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"fr-{wid}-{s_idx}")),
+                    "de": defn,
+                    "ty": ty_label,
+                    "ex": ex_text,
+                    "use": reg or dom or region or "Courant",
+                    "sy": ", ".join(sy_list[:8]),
+                    "op": ", ".join(op_list[:8]),
+                    "re": reg or "",
+                    "tp": "",
+                    "cl": [],
+                }
+            )
+            total_senses_exported += 1
+
+        if not has_any_example:
+            words_without_examples += 1
+
+        # Quotes -> WordQuote pipe format: "qid|aid|Author|Role|Text" + ZannQuotes portrait metadata
+        q_rows = cur.execute(
+            "SELECT id, author_name, author_role, text, image_url FROM word_quotes WHERE word_id = ?",
+            (wid,),
+        ).fetchall()
+        quotes_str_list = []
+        zann_quotes = []
+        for qid, a_name, a_role, q_txt, q_img in q_rows:
+            quotes_str_list.append(f"{qid}|{wid}|{a_name}|{a_role}|{q_txt}")
+            if q_img:
+                zann_quotes.append({"Name": a_name, "Text": q_txt, "ImageSrc": q_img})
+
+        # Videos -> WordVideo pipe format: "vid|Title|subtitles|youtubeId|startMs-endMs"
+        v_rows = cur.execute(
+            "SELECT id, youtube_id, title, start_ms, end_ms, subtitles_raw FROM word_videos WHERE word_id = ?",
+            (wid,),
+        ).fetchall()
+        videos_str_list = [
+            f"{vid}|{v_title}|{sub_raw}|{yt_id}|{s_ms}-{e_ms}"
+            for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
+        ]
+
+        # Image
+        im_row = cur.execute(
+            "SELECT original_url FROM word_images WHERE word_id = ? LIMIT 1", (wid,)
+        ).fetchone()
+        main_img = im_row[0] if im_row else ""
+
+        # Phrases / Derived expressions
+        phrases_json = [{"do": p, "de": "", "ex": "", "ty": "expression"} for p in (exprs + derived)[:8]]
+
+        # Audio sentences (Tatoeba native speaker recordings)
+        audio_sentences_json = [
+            {"id": tid, "text": txt, "audioUrl": aurl, "speaker": spk}
+            for tid, txt, aurl, spk in audio_rows
+        ]
+
+        payload = {
+            "WordId": wid,
+            "Word": lemma,
+            "Badge": badge,
+            "Ipa": ipa,
+            "Usage": "",
+            "Senses": senses_json,
+            "Phrases": phrases_json,
+            "Compounds": [],
+            "Quotes": quotes_str_list,
+            "ZannQuotes": zann_quotes,
+            "Videos": videos_str_list,
+            "AudioSentences": audio_sentences_json,
+            "Collocations": [],
+            "Comparisons": [],
+            "Wisdom": [],
+            "Facts": [],
+            "Misspellings": "|".join(homophones[:5]),
+            "ZannWordImage": main_img,
+        }
+
+        with open(f"{ASSETS_DIR}/words/{wid}.json", "w", encoding="utf-8") as wf:
+            json.dump(payload, wf, ensure_ascii=False)
+
+    # Write core index files
+    with open(f"{ASSETS_DIR}/word_dictionary.json", "w", encoding="utf-8") as f:
+        json.dump(dict_entries, f, ensure_ascii=False)
+
+    with open(f"{ASSETS_DIR}/data/frequency_ranking.json", "w", encoding="utf-8") as f:
+        json.dump(freq_ids, f)
+
+    # Lemma map: form -> word_id (prefer higher-frequency/lower-id lemma on collision)
+    lemma_map = {}
+    for form, wid in cur.execute(
+        """
+        SELECT wf.form, wf.word_id
+        FROM word_forms wf
+        JOIN words w ON w.id = wf.word_id
+        ORDER BY w.rank ASC
+        """
+    ):
+        low = form.lower()
+        if low not in lemma_map:
+            lemma_map[low] = wid
+    for wid, lem in cur.execute("SELECT id, lemma FROM words ORDER BY rank ASC"):
+        lemma_map[lem.lower()] = wid
+
+    with open(f"{ASSETS_DIR}/data/lemma_map.json", "w", encoding="utf-8") as f:
+        json.dump(lemma_map, f, ensure_ascii=False)
+
+    # Curriculums
+    curriculums = {
+        "Top_250_Essentiels": freq_ids[:250],
+        "Top_500_Quotidien": freq_ids[250:500],
+        "Top_1000_Avance": freq_ids[500:1000],
+        "Verbes_Essentiels": verb_ids,
+        "Noms_Genre_M_F": noun_ids,
+        "Homophones_et_Pieges": homophone_ids,
+    }
+    for cname, id_list in curriculums.items():
+        with open(f"{ASSETS_DIR}/lists/{cname}.json", "w", encoding="utf-8") as f:
+            json.dump({"uw": ",".join(str(x) for x in id_list)}, f)
+
+    # Final audit
+    word_files = os.listdir(f"{ASSETS_DIR}/words")
+    dict_kb = os.path.getsize(f"{ASSETS_DIR}/word_dictionary.json") / 1024
+    lem_kb = os.path.getsize(f"{ASSETS_DIR}/data/lemma_map.json") / 1024
+
+    print("\n=== Phase 1 Export & Audit Complete ===")
+    print(f"word_dictionary.json   : {len(dict_entries)} words ({dict_kb:.1f} KB)")
+    print(f"frequency_ranking.json : {len(freq_ids)} ranked IDs")
+    print(f"lemma_map.json         : {len(lemma_map)} surface forms ({lem_kb:.1f} KB)")
+    print(f"assets/words/*.json    : {len(word_files)} files")
+    print(f"Total senses exported  : {total_senses_exported}")
+    print(f"Words missing example  : {words_without_examples}")
+    print("Curriculums:")
+    for cname, id_list in curriculums.items():
+        print(f"  - {cname}.json: {len(id_list)} words")
+
+    conn.close()
+
+
+if __name__ == "__main__":
+    main()

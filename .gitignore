@@ -1,0 +1,5 @@
+data_cache/
+*.db
+*.sqlite
+__pycache__/
+.venv/

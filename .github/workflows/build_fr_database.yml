@@ -1,0 +1,108 @@
+name: French Core Database Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Number of top French lemmas to build (e.g. 1000, 5000, 25000)'
+        required: false
+        default: '1000'
+        type: string
+      skip_tatoeba:
+        description: 'Skip Tatoeba audio download (true/false)'
+        required: false
+        default: 'false'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-fr-database
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          pip install requests beautifulsoup4 cryptography huggingface_hub
+
+      - name: Download Lexique 3.83 & Verbarium French Dictionary
+        run: |
+          python -c "
+          import os, requests, zipfile, io, gzip, shutil
+          os.makedirs('data_cache/verbarium', exist_ok=True)
+          r1 = requests.get('https://www.lexique.org/databases/Lexique383/Lexique383.zip', timeout=60)
+          r1.raise_for_status()
+          with zipfile.ZipFile(io.BytesIO(r1.content)) as z:
+              for n in z.namelist():
+                  if n.endswith('.tsv'):
+                      z.extract(n, 'data_cache')
+          for fname in ['lemmas.csv.gz', 'forms.csv.gz']:
+              url = f'https://raw.githubusercontent.com/verbarium/french-dictionary/main/data/{fname}'
+              gz = f'data_cache/verbarium/{fname}'
+              csvp = gz[:-3]
+              r2 = requests.get(url, stream=True, timeout=60)
+              r2.raise_for_status()
+              with open(gz, 'wb') as f:
+                  for c in r2.iter_content(262144): f.write(c)
+              with gzip.open(gz, 'rb') as fi, open(csvp, 'wb') as fo:
+                  shutil.copyfileobj(fi, fo)
+          print('Core corpora downloaded.')
+          "
+
+      - name: Download existing master_fr.db from Release (if any)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download database-latest --pattern "master_fr.db" --dir data_cache || echo "Starting fresh master_fr.db"
+
+      - name: Build Core Registry
+        run: |
+          python scripts/build_core_db.py --limit "${{ inputs.limit || '1000' }}"
+
+      - name: Enrich from French Wiktionary
+        run: |
+          python scripts/enrich_wiktionary.py
+
+      - name: Ingest Wikiquote FR & Wikipedia FR Images
+        run: |
+          python scripts/ingest_quotes_images.py
+
+      - name: Ingest Tatoeba Native Audio Sentences
+        if: inputs.skip_tatoeba != 'true'
+        run: |
+          python scripts/ingest_tatoeba.py
+
+      - name: Export Bundle
+        run: |
+          python scripts/export_bundle.py
+
+      - name: Upload master_fr.db Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: master-fr-database
+          path: data_cache/master_fr.db
+          retention-days: 7
+
+      - name: Publish master_fr.db to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f "data_cache/master_fr.db" ]; then
+            TOTAL=$(python -c "import sqlite3; c=sqlite3.connect('data_cache/master_fr.db'); print(c.execute('SELECT COUNT(*) FROM words').fetchone()[0])")
+            BODY="### French Core Database\n\n- **Total Lemmas:** $TOTAL\n- **Updated:** $(date -u)"
+            gh release view database-latest >/dev/null 2>&1 || gh release create database-latest --title "French Core Database (Latest)" --notes "$BODY"
+            gh release upload database-latest data_cache/master_fr.db --clobber
+            gh release edit database-latest --notes "$BODY"
+          fi
