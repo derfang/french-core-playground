@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'firebase_options.dart';
+import 'l10n/app_strings.dart';
 import 'screens/home_screen.dart';
 import 'services/database_service.dart';
 import 'services/encryption_service.dart';
@@ -49,33 +50,38 @@ class _FrenchCoreAppState extends State<FrenchCoreApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'French Core Playground',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.dark,
-      darkTheme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF0F172A),
-        primaryColor: const Color(0xFF6366F1),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF6366F1),
-          secondary: Color(0xFF8B5CF6),
-          surface: Color(0xFF1E293B),
-        ),
-        textTheme: GoogleFonts.outfitTextTheme(ThemeData.dark().textTheme),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          centerTitle: true,
-        ),
-        cardTheme: CardThemeData(
-          color: const Color(0xFF1E293B),
-          elevation: 8,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+    return ValueListenableBuilder<String>(
+      valueListenable: SettingsService().uiLanguageNotifier,
+      builder: (context, _, _) {
+        return MaterialApp(
+          title: 'French Core Playground',
+          debugShowCheckedModeBanner: false,
+          themeMode: ThemeMode.dark,
+          darkTheme: ThemeData.dark().copyWith(
+            scaffoldBackgroundColor: const Color(0xFF0F172A),
+            primaryColor: const Color(0xFF6366F1),
+            colorScheme: const ColorScheme.dark(
+              primary: Color(0xFF6366F1),
+              secondary: Color(0xFF8B5CF6),
+              surface: Color(0xFF1E293B),
+            ),
+            textTheme: GoogleFonts.outfitTextTheme(ThemeData.dark().textTheme),
+            appBarTheme: const AppBarTheme(
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              centerTitle: true,
+            ),
+            cardTheme: CardThemeData(
+              color: const Color(0xFF1E293B),
+              elevation: 8,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
           ),
-        ),
-      ),
-      home: const SplashLoadingScreen(),
+          home: const SplashLoadingScreen(),
+        );
+      },
     );
   }
 }
@@ -88,7 +94,7 @@ class SplashLoadingScreen extends StatefulWidget {
 }
 
 class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
-  String _status = 'Initialisation de French Core Playground…';
+  String _status = 'Initializing...';
 
   @override
   void initState() {
@@ -97,6 +103,16 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
   }
 
   Future<void> _initializeApp() async {
+    await SettingsService().init();
+    if (mounted) {
+      setState(() {
+        _status = AppStrings.t(
+          'Initializing French Core Playground...',
+          'Initialisation de French Core Playground…',
+        );
+      });
+    }
+
     try {
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
@@ -111,11 +127,15 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
 
     await EncryptionService.loadFromLocalStorage();
     if (mounted) {
-      setState(() => _status = 'Chargement du dictionnaire (1 000 mots)…');
+      setState(() {
+        _status = AppStrings.t(
+          'Loading French dictionary (1,000 words)...',
+          'Chargement du dictionnaire (1 000 mots)…',
+        );
+      });
     }
     await DatabaseService.init();
     await ProgressService().init();
-    await SettingsService().init();
     await MediaCacheService.getAppDocsPath();
 
     if (mounted) {
@@ -128,26 +148,61 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.menu_book_rounded,
-              size: 72,
-              color: Color(0xFF6366F1),
+      backgroundColor: const Color(0xFF0F172A),
+      body: Stack(
+        alignment: Alignment.center,
+        children: [
+          Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 112,
+                  height: 112,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: const Color(0xFF6366F1).withValues(alpha: 0.4),
+                      width: 2,
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.menu_book_rounded,
+                    size: 60,
+                    color: Color(0xFF6366F1),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'French Core Playground',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            const Text(
-              'French Core Playground',
-              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+          ),
+          Positioned(
+            bottom: 60,
+            left: 24,
+            right: 24,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(color: Color(0xFF6366F1)),
+                const SizedBox(height: 14),
+                Text(
+                  _status,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white60, fontSize: 13),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            const CircularProgressIndicator(),
-            const SizedBox(height: 12),
-            Text(_status, style: const TextStyle(color: Colors.white60)),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

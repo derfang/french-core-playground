@@ -195,6 +195,69 @@ class WordApiService {
     } catch (_) {}
   }
 
+  static Future<Map<String, dynamic>> testCloudApi() async {
+    final stopwatch = Stopwatch()..start();
+    try {
+      final url = Uri.parse(
+        '$_githubApiBaseUrl/1.enc?t=${DateTime.now().millisecondsSinceEpoch}',
+      );
+      final response =
+          await _client.get(url).timeout(const Duration(seconds: 5));
+      stopwatch.stop();
+      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        final decryptedJson = EncryptionService.decryptFile(response.bodyBytes);
+        final decoded = json.decode(decryptedJson);
+        if (decoded is Map<String, dynamic>) {
+          return {
+            'success': true,
+            'source': 'GitHub Cloud API',
+            'latencyMs': stopwatch.elapsedMilliseconds,
+            'bytes': response.bodyBytes.length,
+            'word': decoded['Word']?.toString() ?? 'de',
+            'senses': (decoded['Senses'] as List?)?.length ?? 0,
+          };
+        }
+      }
+      // Fallback check: verify bundled offline core dataset is intact
+      final bundled = await _loadFromBundledAsset('1');
+      if (bundled != null && bundled.isNotEmpty) {
+        return {
+          'success': true,
+          'source': 'Bundled Offline Core (1,000 words)',
+          'latencyMs': stopwatch.elapsedMilliseconds,
+          'bytes': 0,
+          'word': bundled['Word']?.toString() ?? 'de',
+          'senses': (bundled['Senses'] as List?)?.length ?? 0,
+          'note': 'Remote api branch returned HTTP ${response.statusCode}; local bundle active.',
+        };
+      }
+      return {
+        'success': false,
+        'error': 'HTTP ${response.statusCode}: ${response.reasonPhrase}',
+        'latencyMs': stopwatch.elapsedMilliseconds,
+      };
+    } catch (e) {
+      stopwatch.stop();
+      final bundled = await _loadFromBundledAsset('1');
+      if (bundled != null && bundled.isNotEmpty) {
+        return {
+          'success': true,
+          'source': 'Bundled Offline Core (1,000 words)',
+          'latencyMs': stopwatch.elapsedMilliseconds,
+          'bytes': 0,
+          'word': bundled['Word']?.toString() ?? 'de',
+          'senses': (bundled['Senses'] as List?)?.length ?? 0,
+          'note': 'Remote check failed ($e); local bundle active.',
+        };
+      }
+      return {
+        'success': false,
+        'error': e.toString(),
+        'latencyMs': stopwatch.elapsedMilliseconds,
+      };
+    }
+  }
+
   static Future<int> clearLocalCache() async {
     try {
       final dir = await getApplicationDocumentsDirectory();

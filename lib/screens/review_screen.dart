@@ -1,46 +1,45 @@
 import 'dart:async';
-import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../models/word.dart';
-import '../services/database_service.dart';
+import 'package:flutter/foundation.dart';
 import '../services/progress_service.dart';
+import '../services/database_service.dart';
+import '../services/word_api_service.dart';
 import '../services/review_question_service.dart';
 import '../services/settings_service.dart';
-import '../services/word_api_service.dart';
-import '../widgets/cached_media_image.dart';
-import '../widgets/french_accent_bar.dart';
+import '../models/word.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'word_view_screen.dart';
+import '../widgets/cached_media_image.dart';
 
 class ReviewScreen extends StatefulWidget {
   const ReviewScreen({super.key});
 
   @override
-  State<ReviewScreen> createState() => _ReviewScreenState();
+  _ReviewScreenState createState() => _ReviewScreenState();
 }
 
 class _ReviewScreenState extends State<ReviewScreen> {
   final ProgressService _progressService = ProgressService();
   final ReviewQuestionService _reviewService = ReviewQuestionService();
-  final AudioPlayer _audioPlayer = AudioPlayer();
-  final TextEditingController _spellingCtrl = TextEditingController();
-  final FocusNode _keyboardFocus = FocusNode();
 
   List<WordProgress> _dueWords = [];
   int _currentIndex = 0;
   DictWord? _currentDictWord;
-  WordData? _currentWordData;
+  bool _isLoading = true;
   String _currentQuestionType = '';
   List<ReviewOption> _currentOptions = [];
-  dynamic _questionData;
   int? _selectedOptionId;
   bool? _wasCorrect;
   int? _initialRememberCount;
   bool _showWordDetails = false;
-  bool _isLoading = true;
-  bool _isTransitioning = false;
+  WordData? _currentWordData;
+  dynamic
+  _questionData; // stores extra context (e.g. quote text) for the current question
+  final AudioPlayer _audioPlayer = AudioPlayer();
+
   PreparedReviewQuestion? _activePreparedQuestion;
+  bool _isTransitioning = false;
 
   @override
   void initState() {
@@ -52,9 +51,8 @@ class _ReviewScreenState extends State<ReviewScreen> {
   void dispose() {
     _reviewService.deleteExampleAudio(_currentIndex);
     _reviewService.endReviewSession();
+    _stopAllAudio();
     _audioPlayer.dispose();
-    _spellingCtrl.dispose();
-    _keyboardFocus.dispose();
     super.dispose();
   }
 
@@ -78,7 +76,10 @@ class _ReviewScreenState extends State<ReviewScreen> {
     for (int offset = 1; offset <= 3; offset++) {
       final nextIdx = currentIndex + offset;
       if (nextIdx < _dueWords.length) {
-        _reviewService.getOrPrepareQuestion(nextIdx, context: context);
+        _reviewService.getOrPrepareQuestion(
+          nextIdx,
+          context: context,
+        );
       }
     }
   }
@@ -94,7 +95,6 @@ class _ReviewScreenState extends State<ReviewScreen> {
     _questionData = variant.questionData;
     _selectedOptionId = null;
     _wasCorrect = null;
-    _spellingCtrl.clear();
     _initialRememberCount =
         _progressService.getProgress(question.word.id)?.rememberCount ?? 0;
     _showWordDetails = false;
@@ -103,11 +103,15 @@ class _ReviewScreenState extends State<ReviewScreen> {
         variant.type == 'listening' ||
         variant.type == 'synonym' ||
         variant.type == 'antonym' ||
-        variant.type == 'misspelling' ||
-        variant.type == 'spelling') {
-      Future.delayed(const Duration(milliseconds: 250), () {
+        variant.type == 'misspelling') {
+      Future.delayed(const Duration(milliseconds: 300), () {
         if (!mounted) return;
-        _playCurrentWordAudio();
+        if (question.wordAudioPath != null &&
+            question.wordAudioPath!.isNotEmpty) {
+          _playAudioPathDirectly(question.wordAudioPath!);
+        } else {
+          _playAudio(question.word.id.toString(), question.word.text);
+        }
       });
     }
   }
@@ -119,7 +123,6 @@ class _ReviewScreenState extends State<ReviewScreen> {
         _isTransitioning = false;
         _currentDictWord = null;
       });
-      _playSfx('sounds/finish.mp3');
       return;
     }
 
@@ -134,6 +137,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }
 
     if (prepared == null) {
+      print(
+        '⏩ [ReviewScreen] Skipping word at index $_currentIndex (cloud data failed or missing senses). Advancing to next word.',
+      );
       _currentIndex++;
       await _loadNextWord();
       return;
@@ -144,562 +150,1743 @@ class _ReviewScreenState extends State<ReviewScreen> {
       _isLoading = false;
       _isTransitioning = false;
     });
+
     _warmUpUpcoming(_currentIndex);
   }
 
   void _shuffleQuestionType() {
     if (_activePreparedQuestion == null ||
-        _activePreparedQuestion!.variants.length <= 1) {
+        _activePreparedQuestion!.variants.length <= 1)
       return;
-    }
-    final nextIdx = (_activePreparedQuestion!.currentVariantIndex + 1) %
+
+    final nextIndex =
+        (_activePreparedQuestion!.currentVariantIndex + 1) %
         _activePreparedQuestion!.variants.length;
-    _activePreparedQuestion!.currentVariantIndex = nextIdx;
+    _activePreparedQuestion!.currentVariantIndex = nextIndex;
+    final variant = _activePreparedQuestion!.currentVariant;
+
     setState(() {
-      _applyQuestion(_activePreparedQuestion!);
+      _currentQuestionType = variant.type;
+      _currentOptions = variant.options;
+      _questionData = variant.questionData;
+      _selectedOptionId = null;
+      _wasCorrect = null;
     });
+
+    if (variant.type == 'meaning' ||
+        variant.type == 'listening' ||
+        variant.type == 'synonym' ||
+        variant.type == 'antonym' ||
+        variant.type == 'misspelling') {
+      if (_activePreparedQuestion?.wordAudioPath != null &&
+          _activePreparedQuestion!.wordAudioPath!.isNotEmpty) {
+        _playAudioPathDirectly(_activePreparedQuestion!.wordAudioPath!);
+      } else {
+        _playAudio(
+          _activePreparedQuestion!.word.id.toString(),
+          _activePreparedQuestion!.word.text,
+        );
+      }
+    }
   }
 
-  Future<void> _playSfx(String assetPath) async {
+  int _audioSequenceId = 0;
+
+  Future<void> _stopAllAudio() async {
+    _audioSequenceId++;
+    await _audioPlayer.stop();
+  }
+
+  Future<void> _playAudioPathDirectly(String path) async {
+    await _stopAllAudio();
     try {
-      await _audioPlayer.play(AssetSource(assetPath));
+      if (path.startsWith('http') || path.startsWith('data:')) {
+        await _audioPlayer.play(UrlSource(path));
+      } else {
+        await _audioPlayer.play(DeviceFileSource(path));
+      }
     } catch (_) {}
   }
 
-  Future<void> _playCurrentWordAudio() async {
-    final q = _activePreparedQuestion;
-    if (q == null) return;
-    try {
-      if (q.wordAudioPath != null && q.wordAudioPath!.isNotEmpty) {
-        if (q.wordAudioPath!.startsWith('data:')) {
-          await _audioPlayer.play(UrlSource(q.wordAudioPath!));
-        } else {
-          await _audioPlayer.play(DeviceFileSource(q.wordAudioPath!));
+  String _getCurrentExample() {
+    if (_currentQuestionType == 'example' && _questionData is String) {
+      return _questionData as String;
+    }
+    if (_activePreparedQuestion?.exampleText != null &&
+        _activePreparedQuestion!.exampleText!.isNotEmpty) {
+      return _activePreparedQuestion!.exampleText!;
+    }
+    if (_currentWordData != null) {
+      final senses = _currentWordData!.senses.toList()..shuffle();
+      for (final s in senses) {
+        if (s.ex.trim().isNotEmpty) {
+          return s.ex.trim();
         }
-      } else {
-        final path = await WordApiService.getAudioPath(
-          q.word.id.toString(),
-          wordText: q.word.text,
-          isQuebec: SettingsService().preferQuebecAccent,
-        );
-        if (path.isNotEmpty) {
-          await _audioPlayer.play(
-            path.startsWith('data:')
-                ? UrlSource(path)
-                : DeviceFileSource(path),
-          );
+      }
+    }
+    return '';
+  }
+
+  Future<void> _playAudio(String wordId, String text) async {
+    await _stopAllAudio();
+    try {
+      final path = await WordApiService.getAudioPath(
+        wordId,
+        wordText: text,
+        isQuebec: SettingsService().preferQuebecAccent,
+        useGoogleTts: false,
+      );
+      if (path.isNotEmpty) {
+        if (path.startsWith('http') || path.startsWith('data:')) {
+          await _audioPlayer.play(UrlSource(path));
+        } else {
+          await _audioPlayer.play(DeviceFileSource(path));
         }
       }
     } catch (_) {}
   }
 
-  Future<void> _selectOption(ReviewOption opt) async {
-    if (_wasCorrect != null || _currentDictWord == null) return;
-    final correct = opt.isCorrect;
-    setState(() {
-      _selectedOptionId = opt.id;
-      _wasCorrect = correct;
-    });
-    await _progressService.recordReview(_currentDictWord!.id, correct);
-    await _playSfx(correct ? 'sounds/correct.wav' : 'sounds/wrong.wav');
+  Future<void> _playExampleAudio(String exampleText) async {
+    await _stopAllAudio();
+    try {
+      final path = await WordApiService.getSentenceAudioPath(
+        exampleText,
+        isQuebec: SettingsService().preferQuebecAccent,
+      );
+      if (path.isNotEmpty) {
+        if (path.startsWith('http') || path.startsWith('data:')) {
+          await _audioPlayer.play(UrlSource(path));
+        } else {
+          await _audioPlayer.play(DeviceFileSource(path));
+        }
+      }
+    } catch (_) {}
   }
 
-  Future<void> _submitSpelling() async {
-    if (_wasCorrect != null || _currentDictWord == null) return;
-    final guess = _spellingCtrl.text.trim().toLowerCase().replaceAll('’', "'");
-    final target = _currentDictWord!.text.trim().toLowerCase();
-    if (guess.isEmpty) return;
+  Future<void> _playReviewAutoSequence() async {
+    final currentSeq = ++_audioSequenceId;
+    final word = _currentDictWord;
+    if (word == null) return;
 
-    final correct = guess == target;
-    setState(() {
-      _wasCorrect = correct;
-      _selectedOptionId = correct ? _currentDictWord!.id : -99;
-    });
-    await _progressService.recordReview(_currentDictWord!.id, correct);
-    await _playSfx(correct ? 'sounds/correct.wav' : 'sounds/wrong.wav');
+    final activeQuestion = _activePreparedQuestion;
+
+    // Use pre-fetched sentence audio if available, or fetch in parallel
+    final Future<String?> sentenceAudioFuture = () async {
+      if (activeQuestion?.exampleAudioPath != null &&
+          activeQuestion!.exampleAudioPath!.isNotEmpty) {
+        return activeQuestion.exampleAudioPath;
+      }
+      if (activeQuestion?.exampleAudioFuture != null) {
+        final res = await activeQuestion!.exampleAudioFuture;
+        if (res != null && res.isNotEmpty) return res;
+      }
+      try {
+        String example = _getCurrentExample();
+        if (example.isEmpty && _currentWordData == null) {
+          final json = await WordApiService.fetchWordData(
+            word.id.toString(),
+            wordText: word.text,
+          );
+          if (currentSeq != _audioSequenceId || !mounted) return null;
+          final data = WordData.fromJson(word.id, json);
+          for (final s in data.senses) {
+            if (s.ex.trim().isNotEmpty) {
+              example = s.ex.trim();
+              break;
+            }
+          }
+        }
+        if (example.trim().isNotEmpty) {
+          final sentenceText = 'Par exemple, $example';
+          return await WordApiService.getSentenceAudioPath(
+            sentenceText,
+            isQuebec: SettingsService().preferQuebecAccent,
+          );
+        }
+      } catch (_) {}
+      return null;
+    }();
+
+    // 1. Play the word pronunciation
+    try {
+      String wordAudioPath = activeQuestion?.wordAudioPath ?? '';
+      if (wordAudioPath.isEmpty) {
+        wordAudioPath = await WordApiService.getAudioPath(
+          word.id.toString(),
+          wordText: word.text,
+          isQuebec: SettingsService().preferQuebecAccent,
+          useGoogleTts: false,
+        );
+      }
+      if (currentSeq != _audioSequenceId || !mounted) return;
+
+      if (wordAudioPath.isNotEmpty) {
+        if (wordAudioPath.startsWith('http') ||
+            wordAudioPath.startsWith('data:')) {
+          await _audioPlayer.play(UrlSource(wordAudioPath));
+        } else {
+          await _audioPlayer.play(DeviceFileSource(wordAudioPath));
+        }
+
+        final completer = Completer<void>();
+        late final StreamSubscription sub;
+        sub = _audioPlayer.onPlayerComplete.listen((_) {
+          if (!completer.isCompleted) completer.complete();
+        });
+
+        await Future.any([
+          completer.future,
+          Future.delayed(const Duration(seconds: 5)),
+        ]);
+        await sub.cancel();
+      }
+    } catch (_) {}
+
+    if (currentSeq != _audioSequenceId || !mounted) return;
+
+    // 2. Pause ~170ms between word and example
+    await Future.delayed(const Duration(milliseconds: 170));
+    if (currentSeq != _audioSequenceId || !mounted) return;
+
+    // 3. Play "For example, [example sentence]" if available (using prefetched audio)
+    try {
+      final exampleAudioPath = await sentenceAudioFuture;
+      if (currentSeq != _audioSequenceId || !mounted) return;
+
+      if (exampleAudioPath != null && exampleAudioPath.isNotEmpty) {
+        if (exampleAudioPath.startsWith('http') ||
+            exampleAudioPath.startsWith('data:')) {
+          await _audioPlayer.play(UrlSource(exampleAudioPath));
+        } else {
+          await _audioPlayer.play(DeviceFileSource(exampleAudioPath));
+        }
+      }
+    } catch (_) {}
   }
 
-  Future<void> _overrideOutcome(bool markCorrect) async {
-    if (_currentDictWord == null || _initialRememberCount == null) return;
-    await _progressService.overrideReviewOutcome(
-      _currentDictWord!.id,
-      _initialRememberCount!,
-      markCorrect,
-    );
+  void _submitAnswer(int selectedId, bool isCorrect) async {
+    if (_currentDictWord == null || _selectedOptionId != null) return;
+
     setState(() {
-      _wasCorrect = markCorrect;
+      _selectedOptionId = selectedId;
+      _wasCorrect = isCorrect;
     });
+
+    final p = _progressService.getProgress(_currentDictWord!.id);
+    final count = p?.rememberCount ?? 0;
+    _initialRememberCount = count;
+
+    if (isCorrect && count >= 11) {
+      _audioPlayer.play(AssetSource('sounds/finish.mp3'));
+    } else if (isCorrect) {
+      _audioPlayer.play(AssetSource('sounds/success.mp3'));
+    } else {
+      _audioPlayer.play(AssetSource('sounds/fail.mp3'));
+    }
+
+    await _progressService.recordReview(_currentDictWord!.id, isCorrect);
+
+    // Ensure rich data with illustrations is available for the overlay
+    if (_currentWordData == null ||
+        !_currentWordData!.senses.any(
+          (s) => s.imageUrl != null && s.imageUrl!.isNotEmpty,
+        )) {
+      WordApiService.fetchWordData(
+            _currentDictWord!.id.toString(),
+            wordText: _currentDictWord!.text,
+            isPrefetch: true,
+          )
+          .then((json) {
+            if (mounted && json.isNotEmpty) {
+              setState(() {
+                _currentWordData = WordData.fromJson(
+                  _currentDictWord!.id,
+                  json,
+                );
+              });
+            }
+          })
+          .catchError((_) {});
+    }
+
+    await Future.delayed(Duration(milliseconds: 1200));
+
+    if (mounted) {
+      setState(() {
+        _showWordDetails = true;
+      });
+      _playReviewAutoSequence();
+    }
   }
 
-  void _advance() {
+  Future<void> _proceedToNext() async {
     if (_isTransitioning) return;
     _isTransitioning = true;
+    _stopAllAudio();
     _reviewService.deleteExampleAudio(_currentIndex);
+
+    final nextIndex = _currentIndex + 1;
+    if (nextIndex >= _dueWords.length) {
+      setState(() {
+        _currentIndex = nextIndex;
+        _isTransitioning = false;
+        _showWordDetails = false;
+        _currentDictWord = null;
+      });
+      return;
+    }
+
+    // Check if next question is already preloaded/cached in memory
+    final cached = _reviewService.getCachedQuestion(nextIndex);
+    if (cached != null) {
+      setState(() {
+        _currentIndex = nextIndex;
+        _applyQuestion(cached);
+      });
+      _unlockTransitionAfterDelay();
+      _warmUpUpcoming(nextIndex);
+      return;
+    }
+
+    // If still resolving, trigger state rebuild so button shows subtle loading state
+    setState(() {});
+
+    final prepared = await _reviewService.getOrPrepareQuestion(
+      nextIndex,
+      context: context,
+    );
+
+    if (!mounted) {
+      _isTransitioning = false;
+      return;
+    }
+
+    if (prepared == null) {
+      print(
+        '⏩ [ReviewScreen] Skipping word at index $nextIndex (cloud data failed). Advancing to next word.',
+      );
+      _currentIndex = nextIndex;
+      _isTransitioning = false;
+      _proceedToNext();
+      return;
+    }
+
     setState(() {
-      _currentIndex++;
-      _isLoading = true;
+      _currentIndex = nextIndex;
+      _applyQuestion(prepared);
     });
-    _loadNextWord();
+    _unlockTransitionAfterDelay();
+    _warmUpUpcoming(nextIndex);
+  }
+
+  void _unlockTransitionAfterDelay() {
+    Future.delayed(const Duration(milliseconds: 320), () {
+      if (mounted) {
+        setState(() {
+          _isTransitioning = false;
+        });
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    return KeyboardListener(
-      focusNode: _keyboardFocus,
-      autofocus: _currentQuestionType != 'spelling',
-      onKeyEvent: (event) {
-        if (event is! KeyDownEvent || _currentQuestionType == 'spelling') return;
-        if (_wasCorrect == null) {
-          final keys = [
-            LogicalKeyboardKey.digit1,
-            LogicalKeyboardKey.digit2,
-            LogicalKeyboardKey.digit3,
-            LogicalKeyboardKey.digit4,
-          ];
-          final idx = keys.indexOf(event.logicalKey);
-          if (idx >= 0 && idx < _currentOptions.length) {
-            _selectOption(_currentOptions[idx]);
-          }
-        } else if (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.space) {
-          _advance();
-        }
-      },
-      child: Scaffold(
-        appBar: PreferredSize(
-          preferredSize: Size.fromHeight(
-            kToolbarHeight +
-                (defaultTargetPlatform == TargetPlatform.windows ? 12.0 : 0.0),
+    return Scaffold(
+      appBar: PreferredSize(
+        preferredSize: Size.fromHeight(
+          kToolbarHeight +
+              (defaultTargetPlatform == TargetPlatform.windows ? 16.0 : 0.0),
+        ),
+        child: Padding(
+          padding: EdgeInsets.only(
+            top: defaultTargetPlatform == TargetPlatform.windows ? 16.0 : 0.0,
           ),
-          child: Padding(
-            padding: EdgeInsets.only(
-              top: defaultTargetPlatform == TargetPlatform.windows ? 12.0 : 0.0,
+          child: AppBar(
+            title: Text(
+              'Review Session',
+              style: TextStyle(fontWeight: FontWeight.w800),
             ),
-            child: AppBar(
-              title: Text(
-                _dueWords.isEmpty
-                    ? 'Révision'
-                    : 'Révision (${(_currentIndex + 1).clamp(1, _dueWords.length)}/${_dueWords.length})',
-              ),
-              actions: [
-                if (_activePreparedQuestion != null &&
-                    _activePreparedQuestion!.variants.length > 1 &&
-                    _wasCorrect == null)
-                  IconButton(
-                    icon: const Icon(Icons.shuffle_rounded),
-                    tooltip: 'Changer le type de question',
-                    onPressed: _shuffleQuestionType,
-                  ),
-              ],
-            ),
+            backgroundColor: Colors.transparent,
+            elevation: 0,
           ),
         ),
-        body: Container(
+      ),
+      extendBodyBehindAppBar: true,
+      body: Focus(
+        autofocus: true,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.escape) {
+              Navigator.maybePop(context);
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.space) {
+              if (_showWordDetails) {
+                _playAudio(
+                  _currentDictWord!.id.toString(),
+                  _currentDictWord!.text,
+                );
+              } else {
+                if (_currentQuestionType == 'meaning' ||
+                    _currentQuestionType == 'listening' ||
+                    _currentQuestionType == 'synonym' ||
+                    _currentQuestionType == 'antonym' ||
+                    _currentQuestionType == 'misspelling') {
+                  if (_activePreparedQuestion?.wordAudioPath != null &&
+                      _activePreparedQuestion!.wordAudioPath!.isNotEmpty) {
+                    _playAudioPathDirectly(
+                      _activePreparedQuestion!.wordAudioPath!,
+                    );
+                  } else if (_activePreparedQuestion != null) {
+                    _playAudio(
+                      _activePreparedQuestion!.word.id.toString(),
+                      _activePreparedQuestion!.word.text,
+                    );
+                  }
+                }
+              }
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+              if (_showWordDetails) {
+                _proceedToNext();
+                return KeyEventResult.handled;
+              }
+            }
+            if (!_showWordDetails) {
+              if (event.logicalKey == LogicalKeyboardKey.digit1 ||
+                  event.logicalKey == LogicalKeyboardKey.numpad1) {
+                if (_currentOptions.isNotEmpty && _selectedOptionId == null)
+                  _submitAnswer(
+                    _currentOptions[0].id,
+                    _currentOptions[0].isCorrect,
+                  );
+                return KeyEventResult.handled;
+              }
+              if (event.logicalKey == LogicalKeyboardKey.digit2 ||
+                  event.logicalKey == LogicalKeyboardKey.numpad2) {
+                if (_currentOptions.length > 1 && _selectedOptionId == null)
+                  _submitAnswer(
+                    _currentOptions[1].id,
+                    _currentOptions[1].isCorrect,
+                  );
+                return KeyEventResult.handled;
+              }
+              if (event.logicalKey == LogicalKeyboardKey.digit3 ||
+                  event.logicalKey == LogicalKeyboardKey.numpad3) {
+                if (_currentOptions.length > 2 && _selectedOptionId == null)
+                  _submitAnswer(
+                    _currentOptions[2].id,
+                    _currentOptions[2].isCorrect,
+                  );
+                return KeyEventResult.handled;
+              }
+              if (event.logicalKey == LogicalKeyboardKey.digit4 ||
+                  event.logicalKey == LogicalKeyboardKey.numpad4) {
+                if (_currentOptions.length > 3 && _selectedOptionId == null)
+                  _submitAnswer(
+                    _currentOptions[3].id,
+                    _currentOptions[3].isCorrect,
+                  );
+                return KeyEventResult.handled;
+              }
+            }
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Container(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [theme.scaffoldBackgroundColor, const Color(0xFF1E1B4B)],
+              colors: [
+                theme.scaffoldBackgroundColor,
+                Color(0xFF1E1B4B), // Deep indigo
+              ],
             ),
           ),
           child: SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
-                child: _isLoading
-                    ? const Center(child: CircularProgressIndicator())
-                    : _currentDictWord == null
-                        ? _buildCompletedState()
-                        : _buildQuestionBody(theme),
-              ),
-            ),
+            child: _isLoading
+                ? Center(child: CircularProgressIndicator())
+                : _buildContent(),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildCompletedState() {
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.emoji_events_rounded, size: 80, color: Colors.amber),
-          const SizedBox(height: 16),
-          const Text(
-            'Session terminée !',
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Tous les mots dus ont été révisés.',
-            style: TextStyle(color: Colors.white70),
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Retour à l’accueil'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuestionBody(ThemeData theme) {
-    final word = _currentDictWord!;
-    final showWordTitle = _currentQuestionType == 'meaning' ||
-        _currentQuestionType == 'synonym' ||
-        _currentQuestionType == 'antonym';
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildPromptCard(word, showWordTitle),
-          const SizedBox(height: 18),
-          if (_currentQuestionType == 'spelling')
-            _buildSpellingInput(word)
-          else
-            ...List.generate(_currentOptions.length, (i) {
-              return _buildOptionTile(_currentOptions[i], i + 1);
-            }),
-          if (_wasCorrect != null) ...[
-            const SizedBox(height: 16),
-            _buildFeedbackBar(word),
+  Widget _buildContent() {
+    if (_currentIndex >= _dueWords.length && !_showWordDetails) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.celebration, size: 64, color: Colors.yellow),
+            SizedBox(height: 16),
+            Text(
+              'Review Complete!',
+              style: Theme.of(
+                context,
+              ).textTheme.headlineMedium?.copyWith(color: Colors.white),
+            ),
+            SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text('Return Home'),
+            ),
           ],
-          if (_showWordDetails && _currentWordData != null) ...[
-            const SizedBox(height: 16),
-            _buildDetailsPreview(word, _currentWordData!),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPromptCard(DictWord word, bool showWordTitle) {
-    String subtitle = '';
-    String badgeLabel = '';
-
-    switch (_currentQuestionType) {
-      case 'meaning':
-        badgeLabel = 'DÉFINITION';
-        break;
-      case 'listening':
-        badgeLabel = 'ÉCOUTE';
-        subtitle = 'Écoutez la prononciation et choisissez le sens.';
-        break;
-      case 'spelling':
-        badgeLabel = 'ORTHOGRAPHE';
-        subtitle = _questionData?.toString() ?? word.meaning;
-        break;
-      case 'quote':
-        badgeLabel = 'CITATION';
-        final q = _questionData as WordQuote?;
-        if (q != null) {
-          final masked =
-              ReviewQuestionService.maskTargetInFrenchSentence(q.text, word.text);
-          subtitle = '« $masked »\n— ${q.authorName}';
-        }
-        break;
-      case 'example':
-        badgeLabel = 'CONTEXTE';
-        final ex = _questionData?.toString() ?? '';
-        subtitle =
-            ReviewQuestionService.maskTargetInFrenchSentence(ex, word.text);
-        break;
-      case 'synonym':
-        badgeLabel = 'SYNONYMES';
-        subtitle = 'Choisissez les synonymes correspondants.';
-        break;
-      case 'antonym':
-        badgeLabel = 'ANTONYMES';
-        subtitle = 'Choisissez les contraires correspondants.';
-        break;
-      case 'misspelling':
-        badgeLabel = 'PIÈGE & HOMOPHONE';
-        subtitle = 'Choisissez la bonne orthographe pour : « ${word.meaning} »';
-        break;
-      case 'compare':
-        badgeLabel = 'NUANCE';
-        final comp = _questionData as WordComparison?;
-        if (comp != null) {
-          subtitle = ReviewQuestionService.maskTargetInFrenchSentence(
-            comp.text,
-            word.text,
-          );
-        }
-        break;
+        ),
+      );
     }
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Chip(
-                  label: Text(
-                    badgeLabel,
-                    style: const TextStyle(
-                      fontSize: 11,
+    if (_currentDictWord == null) {
+      return Center(child: Text('Error loading word'));
+    }
+
+    final currentProgress = _dueWords[_currentIndex];
+    bool isMastered = _progressService.knownWordIds.contains(
+      _currentDictWord!.id,
+    );
+    final p = _progressService.getProgress(_currentDictWord!.id);
+    final count = p?.rememberCount ?? currentProgress.rememberCount;
+    String stepText = isMastered ? 'Mastered' : 'Step $count';
+    String nextStepText = '';
+
+    if (isMastered) {
+      nextStepText = 'Mastered!';
+    } else {
+      // If count is 12, it is technically mastered (but handled by isMastered).
+      // Here count is <= 11.
+      final interval = _progressService.stepIntervals[count];
+      final days = interval.inDays;
+
+      if (days == 0) {
+        nextStepText = 'Next: 1 day';
+      } else if (days == 1) {
+        nextStepText = 'Next: 1 day';
+      } else if (days < 7) {
+        nextStepText = 'Next: $days days';
+      } else if (days == 7) {
+        nextStepText = 'Next: 1 week';
+      } else if (days == 14) {
+        nextStepText = 'Next: 2 weeks';
+      } else if (days == 30) {
+        nextStepText = 'Next: 1 month';
+      } else if (days == 60) {
+        nextStepText = 'Next: 2 months';
+      } else if (days == 90) {
+        nextStepText = 'Next: 3 months';
+      } else if (days == 180) {
+        nextStepText = 'Next: 6 months';
+      } else {
+        nextStepText = 'Next: 12 months';
+      }
+    }
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 600),
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LinearProgressIndicator(
+                value: _dueWords.isEmpty
+                    ? 0.0
+                    : (_currentIndex / _dueWords.length).clamp(0.0, 1.0),
+                backgroundColor: Colors.white24,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  Theme.of(context).primaryColor,
+                ),
+              ),
+              SizedBox(
+                height: 32,
+                child: Center(
+                  child: Text(
+                    '${_currentIndex + 1}/${_dueWords.length}',
+                    style: TextStyle(
+                      color: Colors.white54,
+                      fontSize: 14,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.volume_up_rounded),
-                  onPressed: _playCurrentWordAudio,
-                ),
-              ],
-            ),
-            if (_activePreparedQuestion?.displayImageUrl != null &&
-                _wasCorrect != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: CachedMediaImage(
-                    wordId: word.id,
-                    imageUrl: _activePreparedQuestion!.displayImageUrl!,
-                    height: 150,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 280),
+                  switchInCurve: Curves.fastOutSlowIn,
+                  switchOutCurve: Curves.fastOutSlowIn,
+                  layoutBuilder:
+                      (Widget? currentChild, List<Widget> previousChildren) {
+                    return Stack(
+                      alignment: Alignment.topCenter,
+                      children: <Widget>[
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
+                    );
+                  },
+                  transitionBuilder:
+                      (Widget child, Animation<double> animation) {
+                    final inSlide = Tween<Offset>(
+                      begin: const Offset(0.35, 0.0),
+                      end: Offset.zero,
+                    ).animate(CurvedAnimation(
+                      parent: animation,
+                      curve: Curves.fastOutSlowIn,
+                    ));
+                    final outSlide = Tween<Offset>(
+                      begin: const Offset(-0.35, 0.0),
+                      end: Offset.zero,
+                    ).animate(CurvedAnimation(
+                      parent: animation,
+                      curve: Curves.fastOutSlowIn,
+                    ));
+                    final isCurrent =
+                        child.key == ValueKey<int>(_currentIndex);
+                    return SlideTransition(
+                      position: isCurrent ? inSlide : outSlide,
+                      child: FadeTransition(
+                        opacity: CurvedAnimation(
+                          parent: animation,
+                          curve: Curves.easeInOut,
+                        ),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: KeyedSubtree(
+                    key: ValueKey<int>(_currentIndex),
+                    child: _buildCardView(stepText, nextStepText),
                   ),
                 ),
               ),
-            if (showWordTitle) ...[
-              Text(
-                word.text,
-                style: const TextStyle(
-                  fontSize: 30,
-                  fontWeight: FontWeight.bold,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              if (word.badge.isNotEmpty || word.ipa.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(
-                    '${word.badge}  ${word.ipa.isNotEmpty ? '/${word.ipa}/' : ''}',
-                    style: const TextStyle(color: Colors.white60),
-                  ),
-                ),
             ],
-            if (subtitle.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                subtitle,
-                style: const TextStyle(fontSize: 16, height: 1.45),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSpellingInput(DictWord word) {
+  Widget _buildCardView(String stepText, String nextStepText) {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _spellingCtrl,
-          enabled: _wasCorrect == null,
-          autofocus: true,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-          decoration: InputDecoration(
-            hintText: 'Tapez le mot en français…',
-            filled: true,
-            fillColor: Colors.white.withValues(alpha: 0.06),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 250),
+            transitionBuilder:
+                (Widget child, Animation<double> animation) {
+              return FadeTransition(opacity: animation, child: child);
+            },
+            child: _showWordDetails
+                ? _buildWordDetailsOverlay(nextStepText)
+                : _buildQuestionArea(),
           ),
-          onSubmitted: (_) => _submitSpelling(),
         ),
-        const SizedBox(height: 10),
-        if (_wasCorrect == null) ...[
-          FrenchAccentBar(controller: _spellingCtrl),
-          const SizedBox(height: 12),
-          ElevatedButton.icon(
-            onPressed: _submitSpelling,
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('Vérifier'),
-          ),
-        ] else
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              'Réponse : ${word.text} ${word.badge}',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: _wasCorrect! ? Colors.greenAccent : Colors.redAccent,
+        // Footer with progress info
+        if (!_showWordDetails) ...[
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                stepText,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-            ),
+              Text(
+                nextStepText,
+                style: const TextStyle(color: Colors.white54, fontSize: 16),
+              ),
+            ],
           ),
+        ],
       ],
     );
   }
 
-  Widget _buildOptionTile(ReviewOption opt, int indexNumber) {
-    Color? borderColor;
-    Color? bgColor;
-    if (_wasCorrect != null) {
-      if (opt.isCorrect) {
-        borderColor = Colors.greenAccent;
-        bgColor = Colors.green.withValues(alpha: 0.2);
-      } else if (opt.id == _selectedOptionId) {
-        borderColor = Colors.redAccent;
-        bgColor = Colors.red.withValues(alpha: 0.2);
-      }
+  Widget _buildQuestionArea() {
+    switch (_currentQuestionType) {
+      case 'meaning':
+        return _buildMeaningQuestion();
+      case 'quote':
+        return _buildQuoteQuestion();
+      case 'example':
+        return _buildExampleQuestion();
+      case 'misspelling':
+        return _buildMisspellingQuestion();
+      case 'synonym':
+        return _buildSynonymQuestion();
+      case 'listening':
+        return _buildListeningQuestion();
+      case 'compare':
+        return _buildCompareQuestion();
+      case 'antonym':
+        return _buildAntonymQuestion();
+      default:
+        return Center(
+          child: Text(
+            'Unknown question type',
+            style: TextStyle(color: Colors.white),
+          ),
+        );
     }
+  }
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: InkWell(
-        onTap: _wasCorrect == null ? () => _selectOption(opt) : null,
-        borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-          decoration: BoxDecoration(
-            color: bgColor ?? Colors.white.withValues(alpha: 0.05),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: borderColor ?? Colors.white.withValues(alpha: 0.12),
-              width: borderColor != null ? 1.8 : 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 13,
-                backgroundColor: Colors.white.withValues(alpha: 0.1),
-                child: Text(
-                  '$indexNumber',
-                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+  double _getAdaptiveFontSize(String text) {
+    final len = text.length;
+    if (len <= 10) return 42;
+    if (len <= 16) return 30;
+    if (len <= 25) return 24;
+    return 20;
+  }
+
+  double _getPassageFontSize(String text) {
+    final len = text.length;
+    if (len <= 100) return 19;
+    if (len <= 200) return 17;
+    return 15;
+  }
+
+  Widget _buildWordWithAudioPrompt() {
+    final wordText = _currentDictWord!.text;
+    final fontSize = _getAdaptiveFontSize(wordText);
+    final isLongWord = !wordText.contains(' ') && wordText.length > 11;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Flexible(
+          child: isLongWord
+              ? FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    wordText,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                )
+              : Text(
+                  wordText,
+                  textAlign: TextAlign.center,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  opt.text,
-                  style: const TextStyle(fontSize: 15, height: 1.35),
-                ),
-              ),
-            ],
-          ),
         ),
-      ),
+        SizedBox(width: 8),
+        IconButton(
+          icon: Icon(
+            Icons.volume_up_rounded,
+            color: Colors.cyanAccent,
+            size: 28,
+          ),
+          onPressed: () => _playAudio(
+            _currentDictWord!.id.toString(),
+            _currentDictWord!.text,
+          ),
+          tooltip: 'Listen to pronunciation',
+        ),
+      ],
     );
   }
 
-  Widget _buildFeedbackBar(DictWord word) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: (_wasCorrect! ? Colors.green : Colors.red).withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: (_wasCorrect! ? Colors.greenAccent : Colors.redAccent)
-              .withValues(alpha: 0.5),
-        ),
-      ),
-      child: Column(
+  Widget _buildMeaningQuestion() {
+    return _buildQuestionContainer(
+      'What is the meaning of...',
+      _currentDictWord!.text,
+      false,
+      customMainWidget: _buildWordWithAudioPrompt(),
+    );
+  }
+
+  Widget _buildQuoteQuestion() {
+    final quote = _questionData as WordQuote;
+    final author = quote.authorName;
+
+    final pattern = RegExp(
+      RegExp.escape(_currentDictWord!.text),
+      caseSensitive: false,
+    );
+    final maskedQuote = quote.text.replaceAll(pattern, '_______');
+
+    return _buildQuestionContainer(
+      'Complete the quote by $author:',
+      '"$maskedQuote"',
+      true,
+      customMainWidget: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Icon(
-                _wasCorrect! ? Icons.check_circle : Icons.cancel,
-                color: _wasCorrect! ? Colors.greenAccent : Colors.redAccent,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _wasCorrect!
-                      ? 'Bravo ! ${word.text} (${word.badge})'
-                      : 'Correct : ${word.text} (${word.badge})',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-              ),
-              TextButton(
-                onPressed: () => _overrideOutcome(!_wasCorrect!),
-                child: Text(_wasCorrect! ? 'Marquer faux' : 'Marquer juste'),
-              ),
-            ],
+          Icon(
+            Icons.format_quote_rounded,
+            color: Colors.cyanAccent.withValues(alpha: 0.6),
+            size: 36,
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              OutlinedButton.icon(
-                onPressed: () {
-                  setState(() => _showWordDetails = !_showWordDetails);
-                },
-                icon: const Icon(Icons.info_outline, size: 18),
-                label: Text(_showWordDetails ? 'Masquer' : 'Détails'),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          WordViewScreen(wordId: word.id, wordText: word.text),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.open_in_new, size: 18),
-                label: const Text('Fiche'),
-              ),
-              const Spacer(),
-              ElevatedButton.icon(
-                onPressed: _advance,
-                icon: const Icon(Icons.arrow_forward_rounded),
-                label: const Text('Suivant'),
-              ),
-            ],
+          SizedBox(height: 8),
+          Text(
+            '"$maskedQuote"',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: _getPassageFontSize(maskedQuote),
+              fontStyle: FontStyle.italic,
+              fontWeight: FontWeight.w500,
+              height: 1.38,
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDetailsPreview(DictWord word, WordData data) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildMisspellingQuestion() {
+    return _buildQuestionContainer(
+      'Listen and select the correct spelling',
+      null,
+      false,
+      onTapPrompt: () =>
+          _playAudio(_currentDictWord!.id.toString(), _currentDictWord!.text),
+      customMainWidget: Center(
+        child: Container(
+          padding: EdgeInsets.all(32),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.05),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            Icons.volume_up_rounded,
+            size: 72,
+            color: Colors.blueAccent,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExampleQuestion() {
+    final example = _questionData as String;
+
+    final pattern = RegExp(
+      RegExp.escape(_currentDictWord!.text),
+      caseSensitive: false,
+    );
+    final maskedExample = example.replaceAll(pattern, '_______');
+
+    return _buildQuestionContainer(
+      'Fill in the blank:',
+      '"$maskedExample"',
+      true,
+      customMainWidget: Text(
+        '"$maskedExample"',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: _getPassageFontSize(maskedExample),
+          fontStyle: FontStyle.italic,
+          fontWeight: FontWeight.w500,
+          height: 1.38,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSynonymQuestion() {
+    return _buildQuestionContainer(
+      'Which word is a synonym for...',
+      _currentDictWord!.text,
+      false,
+      customMainWidget: _buildWordWithAudioPrompt(),
+      customSubtitleWidget: Text.rich(
+        TextSpan(
+          text: 'Which word is a ',
+          style: TextStyle(color: Colors.white70, fontSize: 18),
           children: [
-            Text(
-              '${word.text}  ${word.badge}  ${word.ipa.isNotEmpty ? '/${word.ipa}/' : ''}',
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Container(
+                margin: EdgeInsets.symmetric(horizontal: 4),
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.cyanAccent.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: Colors.cyanAccent.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Text(
+                  'synonym',
+                  style: TextStyle(
+                    color: Colors.cyanAccent,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
             ),
-            const SizedBox(height: 8),
-            for (final s in data.senses.take(2)) ...[
-              Text('• ${s.de}', style: const TextStyle(color: Colors.white)),
-              if (s.ex.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 10, top: 2, bottom: 6),
+            TextSpan(
+              text: ' for...',
+              style: TextStyle(color: Colors.white70, fontSize: 18),
+            ),
+          ],
+        ),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  Widget _buildAntonymQuestion() {
+    return _buildQuestionContainer(
+      'Which word is an opposite (antonym) of...',
+      _currentDictWord!.text,
+      false,
+      customMainWidget: _buildWordWithAudioPrompt(),
+      customSubtitleWidget: Text.rich(
+        TextSpan(
+          text: 'Which word is an ',
+          style: TextStyle(color: Colors.white70, fontSize: 18),
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Container(
+                margin: EdgeInsets.symmetric(horizontal: 4),
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.redAccent.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: Colors.redAccent.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Text(
+                  'antonym (opposite)',
+                  style: TextStyle(
+                    color: Colors.redAccent.shade100,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ),
+            TextSpan(
+              text: ' of...',
+              style: TextStyle(color: Colors.white70, fontSize: 18),
+            ),
+          ],
+        ),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  Widget _buildListeningQuestion() {
+    return _buildQuestionContainer(
+      'Listen and select the meaning',
+      null,
+      false,
+      onTapPrompt: () =>
+          _playAudio(_currentDictWord!.id.toString(), _currentDictWord!.text),
+      customMainWidget: Center(
+        child: Container(
+          padding: EdgeInsets.all(32),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.05),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            Icons.volume_up_rounded,
+            size: 72,
+            color: Colors.blueAccent,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompareQuestion() {
+    final comp = _questionData as WordComparison;
+
+    final pattern = RegExp(
+      r'\b' + RegExp.escape(_currentDictWord!.text) + r'(s|es|ed|ing|d)?\b',
+      caseSensitive: false,
+    );
+    final masked = comp.text.replaceAll(pattern, '_______');
+
+    return _buildQuestionContainer(
+      'Fill in the blank for this comparison:',
+      masked,
+      false,
+      customMainWidget: Container(
+        padding: EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: Text(
+          masked,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: _getPassageFontSize(masked),
+            height: 1.4,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuestionContainer(
+    String subtitle,
+    String? mainText,
+    bool isItalic, {
+    VoidCallback? onTapPrompt,
+    Widget? customMainWidget,
+    Widget? customSubtitleWidget,
+  }) {
+    final isPassage =
+        (mainText != null && mainText.length > 35) || customMainWidget != null;
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 800,
+        ), // Slightly wider for long quotes
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Spacer(),
+                  Expanded(
+                    flex: 8,
+                    child:
+                        customSubtitleWidget ??
+                        Text(
+                          subtitle,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.white70, fontSize: 18),
+                        ),
+                  ),
+                  Expanded(
+                    flex: 1,
+                    child: IconButton(
+                      icon: Icon(
+                        Icons.shuffle,
+                        color: Colors.white54,
+                        size: 20,
+                      ),
+                      onPressed: _shuffleQuestionType,
+                      tooltip: 'Change Question Type',
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 16),
+              GestureDetector(
+                onTap: onTapPrompt,
+                child:
+                    customMainWidget ??
+                    Builder(
+                      builder: (context) {
+                        final text = mainText ?? '';
+                        final isSingleLongWord =
+                            !text.contains(' ') && text.length > 11;
+
+                        if (isSingleLongWord) {
+                          return FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              text,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: onTapPrompt != null
+                                    ? Colors.blueAccent
+                                    : Colors.white,
+                                fontSize: _getAdaptiveFontSize(text),
+                                fontWeight: FontWeight.bold,
+                                fontStyle: isItalic
+                                    ? FontStyle.italic
+                                    : FontStyle.normal,
+                              ),
+                            ),
+                          );
+                        }
+
+                        final passageFontSize = _getPassageFontSize(text);
+                        return Text(
+                          text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: onTapPrompt != null
+                                ? Colors.blueAccent
+                                : Colors.white,
+                            fontSize: passageFontSize,
+                            fontWeight: isItalic
+                                ? FontWeight.w600
+                                : FontWeight.bold,
+                            fontStyle: isItalic
+                                ? FontStyle.italic
+                                : FontStyle.normal,
+                            height: 1.38,
+                          ),
+                        );
+                      },
+                    ),
+              ),
+              SizedBox(height: isPassage ? 20 : 36),
+              ..._buildOptionsList(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildOptionsList() {
+    return _currentOptions.map((option) {
+      Color bgColor = Colors.white.withOpacity(0.1);
+      if (_selectedOptionId != null) {
+        if (option.isCorrect) {
+          bgColor = Colors.green;
+        } else if (option.id == _selectedOptionId) {
+          bgColor = Colors.red;
+        } else {
+          bgColor = Colors.white.withOpacity(0.05);
+        }
+      }
+
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12.0),
+        child: ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: bgColor,
+            foregroundColor: Colors.white,
+            padding: EdgeInsets.symmetric(vertical: 20, horizontal: 24),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            alignment: Alignment.center,
+          ),
+          onPressed: () {
+            if (_selectedOptionId == null) {
+              _submitAnswer(option.id, option.isCorrect);
+            }
+          },
+          child: Text(
+            option.text,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16),
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  Widget _buildWordDetailsOverlay(String nextStepText) {
+    String example = _getCurrentExample();
+    String meaning = _currentDictWord!.meaning;
+
+    if (_currentWordData != null) {
+      if (_currentWordData!.senses.isNotEmpty) {
+        WordSense? matchingSense;
+        if (example.isNotEmpty) {
+          try {
+            matchingSense = _currentWordData!.senses.firstWhere(
+              (s) => s.ex.trim() == example,
+            );
+          } catch (_) {}
+        }
+        if (matchingSense == null) {
+          final senses = _currentWordData!.senses.toList()..shuffle();
+          matchingSense = senses.first;
+        }
+        meaning = matchingSense.de;
+        if (example.isEmpty) {
+          example = matchingSense.ex.trim();
+        }
+      }
+    }
+
+    List<String> availableImages = [];
+    if (_currentWordData != null) {
+      if (_currentWordData!.imageUrl != null &&
+          _currentWordData!.imageUrl!.isNotEmpty) {
+        availableImages.add(_currentWordData!.imageUrl!);
+      }
+      for (var sense in _currentWordData!.senses) {
+        if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty)
+          availableImages.add(sense.imageUrl!);
+        for (var tip in sense.tips) {
+          if (tip.imageUrl != null && tip.imageUrl!.isNotEmpty)
+            availableImages.add(tip.imageUrl!);
+        }
+      }
+    }
+    availableImages = availableImages.toSet().toList();
+
+    String? preferredUrl = _progressService.getPreferredImage(
+      _currentDictWord!.id,
+    );
+    String? displayImageUrl;
+    if (availableImages.isNotEmpty) {
+      if (preferredUrl != null && availableImages.contains(preferredUrl)) {
+        displayImageUrl = preferredUrl;
+      } else {
+        displayImageUrl = availableImages.first;
+      }
+    }
+
+    bool isMastered = nextStepText == 'Mastered!';
+    final rank = DatabaseService.getWordRank(_currentDictWord!.id);
+
+    final wordText = _currentDictWord!.text;
+    final pos =
+        (_currentWordData != null && _currentWordData!.senses.isNotEmpty)
+        ? _currentWordData!.senses.first.ty
+        : null;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Color(0xFF1E1E1E), // Dark background for the card
+        borderRadius: BorderRadius.circular(16),
+        border: isMastered ? Border.all(color: Colors.amber, width: 2) : null,
+        boxShadow: isMastered
+            ? [
+                BoxShadow(
+                  color: Colors.amber.withValues(alpha: 0.3),
+                  blurRadius: 20,
+                  spreadRadius: 2,
+                ),
+              ]
+            : null,
+      ),
+      padding: EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. Dedicated full-width Word / Idiom title row with adaptive sizing
+          Text(
+            wordText,
+            style: TextStyle(
+              fontSize: wordText.length > 20
+                  ? 22
+                  : (wordText.length > 13 ? 26 : 30),
+              fontWeight: FontWeight.bold,
+              color: isMastered ? Colors.amber : Colors.white,
+              height: 1.2,
+            ),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+          ),
+          SizedBox(height: 10),
+          // 2. Unified metadata and actions bar
+          Row(
+            children: [
+              if (rank != null) ...[
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.purpleAccent.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.purpleAccent.withValues(alpha: 0.5),
+                    ),
+                  ),
                   child: Text(
-                    '« ${s.ex} »',
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontStyle: FontStyle.italic,
+                    '#$rank',
+                    style: TextStyle(
+                      color: Colors.purpleAccent.shade100,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.5,
                     ),
                   ),
                 ),
+                SizedBox(width: 8),
+              ],
+              if (pos != null && pos.isNotEmpty) ...[
+                Container(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.tealAccent.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: Colors.tealAccent.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    pos,
+                    style: TextStyle(
+                      color: Colors.tealAccent,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              Spacer(),
+              IconButton(
+                icon: Icon(
+                  Icons.volume_up_rounded,
+                  color: isMastered ? Colors.amber : Colors.cyanAccent,
+                ),
+                onPressed: () => _playAudio(
+                  _currentDictWord!.id.toString(),
+                  _currentDictWord!.text,
+                ),
+                tooltip: 'Listen to pronunciation',
+              ),
+              IconButton(
+                icon: Icon(Icons.open_in_new, color: Colors.white70),
+                onPressed: () {
+                  _stopAllAudio();
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => WordViewScreen(
+                        wordId: _currentDictWord!.id,
+                        wordText: _currentDictWord!.text,
+                      ),
+                    ),
+                  );
+                },
+                tooltip: 'View Full Word Details',
+              ),
             ],
+          ),
+          SizedBox(height: 20),
+          Text(
+            meaning,
+            style: TextStyle(
+              fontSize: 18,
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (example.isNotEmpty) ...[
+            SizedBox(height: 16),
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      example,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontStyle: FontStyle.italic,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 8),
+                  IconButton(
+                    icon: Icon(
+                      Icons.volume_up_rounded,
+                      color: Colors.cyanAccent.shade100,
+                      size: 22,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: BoxConstraints(),
+                    onPressed: () => _playExampleAudio(example),
+                    tooltip: 'Listen to example',
+                  ),
+                ],
+              ),
+            ),
           ],
-        ),
+          if (displayImageUrl != null) ...[
+            SizedBox(height: 16),
+            Expanded(
+              child: Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: CachedMediaImage(
+                      key: ValueKey('${_currentDictWord!.id}_$displayImageUrl'),
+                      wordId: _currentDictWord!.id,
+                      imageUrl: displayImageUrl,
+                      width: double.infinity,
+                      height: double.infinity,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
+                  if (availableImages.length > 1)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.6),
+                          shape: BoxShape.circle,
+                        ),
+                        child: IconButton(
+                          icon: Icon(Icons.refresh, color: Colors.white),
+                          tooltip: 'Change Picture',
+                          onPressed: () async {
+                            int currentIdx = availableImages.indexOf(
+                              displayImageUrl!,
+                            );
+                            int nextIdx =
+                                (currentIdx + 1) % availableImages.length;
+                            await _progressService.setPreferredImage(
+                              _currentDictWord!.id,
+                              availableImages[nextIdx],
+                            );
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ] else ...[
+            SizedBox(height: 16),
+            Expanded(
+              child: Container(
+                padding: EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.03),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.06),
+                  ),
+                ),
+                child:
+                    _currentWordData != null &&
+                        _currentWordData!.senses.length > 1
+                    ? ListView(
+                        padding: EdgeInsets.zero,
+                        children: [
+                          Text(
+                            'OTHER DEFINITIONS',
+                            style: TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          SizedBox(height: 8),
+                          for (
+                            int sIdx = 1;
+                            sIdx < _currentWordData!.senses.length;
+                            sIdx++
+                          ) ...[
+                            Container(
+                              margin: EdgeInsets.only(bottom: 8),
+                              padding: EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.04),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${sIdx + 1}. ${_currentWordData!.senses[sIdx].de}',
+                                    style: TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  if (_currentWordData!
+                                      .senses[sIdx]
+                                      .ex
+                                      .isNotEmpty) ...[
+                                    SizedBox(height: 4),
+                                    Text(
+                                      '“${_currentWordData!.senses[sIdx].ex}”',
+                                      style: TextStyle(
+                                        color: Colors.white38,
+                                        fontSize: 12,
+                                        fontStyle: FontStyle.italic,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      )
+                    : Center(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.auto_stories_rounded,
+                              size: 40,
+                              color: Colors.white24,
+                            ),
+                            SizedBox(height: 8),
+                            Text(
+                              'No illustration in dictionary',
+                              style: TextStyle(
+                                color: Colors.white38,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+            ),
+          ],
+          SizedBox(height: 16),
+          Container(
+            decoration: BoxDecoration(
+              color: isMastered
+                  ? Colors.amber.shade600
+                  : Color(0xFFC043FF), // Gold if mastered
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: [
+                if (isMastered)
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 8,
+                    offset: Offset(0, 4),
+                  )
+                else
+                  BoxShadow(
+                    color: Colors.black12,
+                    blurRadius: 2,
+                    offset: Offset(0, 1),
+                  ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: _proceedToNext,
+                    borderRadius: BorderRadius.horizontal(
+                      left: Radius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (_isTransitioning) ...[
+                            SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  isMastered ? Colors.black87 : Colors.white,
+                                ),
+                              ),
+                            ),
+                            SizedBox(width: 10),
+                          ] else if (isMastered) ...[
+                            Icon(Icons.emoji_events, color: Colors.black87),
+                            SizedBox(width: 8),
+                          ],
+                          Text(
+                            _isTransitioning
+                                ? 'Next...'
+                                : isMastered
+                                ? 'MASTERED!'
+                                : nextStepText == 'Next: Mastered!'
+                                ? 'Move to Mastered!'
+                                : 'Review in ${nextStepText.replaceAll('Next: ', '')}',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: isMastered ? Colors.black87 : Colors.white,
+                            ),
+                          ),
+                          if (!_isTransitioning && isMastered) ...[
+                            SizedBox(width: 8),
+                            Icon(Icons.emoji_events, color: Colors.black87),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Container(width: 1, height: 40, color: Colors.white24),
+                PopupMenuButton<String>(
+                  onSelected: (value) async {
+                    if (value == 'known') {
+                      await ProgressService().markAsKnown(_currentDictWord!.id);
+                      _proceedToNext();
+                    } else if (value == 'learn') {
+                      await ProgressService().markAsToLearn(
+                        _currentDictWord!.id,
+                      );
+                      _proceedToNext();
+                    } else if (value == 'override') {
+                      final wordId = _currentDictWord!.id;
+                      final initialStep = _initialRememberCount ?? 0;
+                      final newTreatedAsCorrect = !(_wasCorrect ?? false);
+
+                      await _progressService.overrideReviewOutcome(
+                        wordId,
+                        initialStep,
+                        newTreatedAsCorrect,
+                      );
+
+                      if (mounted) {
+                        setState(() {
+                          _wasCorrect = newTreatedAsCorrect;
+                        });
+
+                        final isNowMastered = _progressService.knownWordIds
+                            .contains(wordId);
+                        final currentProg = _progressService.getProgress(
+                          wordId,
+                        );
+                        final stepNum = isNowMastered
+                            ? 12
+                            : (currentProg?.rememberCount ?? 1);
+
+                        final String msg = newTreatedAsCorrect
+                            ? (isNowMastered
+                                  ? 'Result inverted: Mastered!'
+                                  : 'Result inverted: Advanced to Step $stepNum')
+                            : (stepNum == 1
+                                  ? 'Result inverted: Reset to Step 1'
+                                  : 'Result inverted: Moved back to Step $stepNum');
+
+                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Row(
+                              children: [
+                                Icon(
+                                  newTreatedAsCorrect
+                                      ? Icons.check_circle_rounded
+                                      : Icons.replay_rounded,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
+                                SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    msg,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            backgroundColor: newTreatedAsCorrect
+                                ? Colors.green.shade800
+                                : Colors.indigo.shade800,
+                            behavior: SnackBarBehavior.floating,
+                            duration: Duration(seconds: 2),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                  itemBuilder: (context) {
+                    final wasCorrect = _wasCorrect ?? false;
+                    final isResetMode =
+                        SettingsService().reviewMistakePenalty != 'oneStep';
+                    return [
+                      PopupMenuItem(
+                        value: 'override',
+                        child: Row(
+                          children: [
+                            Icon(
+                              wasCorrect
+                                  ? Icons.arrow_downward_rounded
+                                  : Icons.arrow_upward_rounded,
+                              color: wasCorrect
+                                  ? Colors.orangeAccent
+                                  : Colors.greenAccent,
+                              size: 20,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              wasCorrect
+                                  ? (isResetMode
+                                        ? 'Treat as Incorrect (Reset to Step 1)'
+                                        : 'Treat as Incorrect (Previous Step)')
+                                  : 'Treat as Correct (Next Step)',
+                            ),
+                          ],
+                        ),
+                      ),
+                      PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'known',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.done_all_rounded,
+                              color: Colors.cyanAccent,
+                              size: 20,
+                            ),
+                            SizedBox(width: 8),
+                            Text('Mark as Known'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'learn',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.bookmark_outline_rounded,
+                              color: Colors.amberAccent,
+                              size: 20,
+                            ),
+                            SizedBox(width: 8),
+                            Text('Move to should learn'),
+                          ],
+                        ),
+                      ),
+                    ];
+                  },
+                  icon: Icon(
+                    Icons.keyboard_arrow_down,
+                    color: isMastered ? Colors.black87 : Colors.white,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,4 +1,5 @@
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsService {
@@ -32,6 +33,10 @@ class SettingsService {
   // Word card layout preference ('list', 'grid', or 'slide')
   String? wordCardLayout;
 
+  // UI display language ('en' default matching WordDown, or 'fr')
+  String uiLanguage = 'en';
+  final ValueNotifier<String> uiLanguageNotifier = ValueNotifier<String>('en');
+
   // Review mistake penalty: 'step1' or 'oneStep'
   String reviewMistakePenalty = 'step1';
 
@@ -40,6 +45,8 @@ class SettingsService {
 
     wordCardLayout = _prefs.getString('wordCardLayout');
     reviewMistakePenalty = _prefs.getString('reviewMistakePenalty') ?? 'step1';
+    uiLanguage = _prefs.getString('uiLanguage') ?? 'en';
+    uiLanguageNotifier.value = uiLanguage;
 
     enableMeaningQuestion = _prefs.getBool('enableMeaningQuestion') ?? true;
     enableQuoteQuestion = _prefs.getBool('enableQuoteQuestion') ?? true;
@@ -60,6 +67,12 @@ class SettingsService {
     audioFocusMode = _prefs.getString('audioFocusMode') ?? 'duck';
     translationLanguage = _prefs.getString('translationLanguage') ?? 'en';
     updateGlobalAudioContext();
+  }
+
+  Future<void> setUiLanguage(String lang) async {
+    uiLanguage = lang;
+    uiLanguageNotifier.value = lang;
+    await _prefs.setString('uiLanguage', lang);
   }
 
   Future<void> setPreferQuebecAccent(bool val) async {

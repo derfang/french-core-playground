@@ -268,6 +268,58 @@ class ProgressService {
     }
   }
 
+  Future<int> importFromExternalStorage() async {
+    int imported = 0;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        final extDir = await getExternalStorageDirectory();
+        if (extDir != null) {
+          final dir = await _getAppDir();
+          for (final name in const [
+            'local_progress.json',
+            'local_known_words.json',
+            'local_to_learn.json',
+            'local_preferred_images.json',
+            'local_pending_sync.json',
+          ]) {
+            final src = File('${extDir.path}/$name');
+            if (await src.exists() && await src.length() > 10) {
+              final dst = File('$dir/$name');
+              await dst.writeAsBytes(await src.readAsBytes());
+              imported++;
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Error importing from external storage: $e');
+      }
+    }
+    if (imported > 0) {
+      await _loadKnownWords();
+      await _loadToLearnWords();
+      await _loadPreferredImages();
+      await _loadPendingSync();
+      final pFile = await _getSaveFile('local_progress.json');
+      if (await pFile.exists()) {
+        final jsonString = await pFile.readAsString();
+        if (jsonString.isNotEmpty) {
+          _progressMap.clear();
+          final List<dynamic> data = json.decode(jsonString);
+          for (final item in data) {
+            final p =
+                WordProgress.fromJson(Map<String, dynamic>.from(item as Map));
+            _progressMap[p.wordId] = p;
+          }
+        }
+      }
+      for (final p in _progressMap.values) {
+        markPendingSync(p.wordId);
+      }
+      await savePendingSync();
+    }
+    return imported;
+  }
+
   Future<void> save() async {
     final file = await _getSaveFile('local_progress.json');
     final data = _progressMap.values.map((p) => p.toJson()).toList();

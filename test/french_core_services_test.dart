@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:french_core_playground/l10n/app_strings.dart';
 import 'package:french_core_playground/models/word.dart';
 import 'package:french_core_playground/services/database_service.dart';
 import 'package:french_core_playground/services/edge_tts_service.dart';
 import 'package:french_core_playground/services/progress_service.dart';
+import 'package:french_core_playground/services/settings_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   group('DatabaseService French folding & models', () {
@@ -99,6 +102,37 @@ void main() {
       expect(ps.getProgress(158)?.rememberCount, 3);
       expect(ps.knownWordIds.contains(99), isTrue);
       expect(ps.getProgress(99), isNull);
+    });
+  });
+
+  group('UI Parity Localization & Curriculums', () {
+    test('DatabaseService provides labels for all available curriculums', () {
+      for (final c in DatabaseService.availableCurriculums) {
+        expect(DatabaseService.curriculumLabels[c], isNotNull);
+        expect(DatabaseService.curriculumLabels[c]!.trim(), isNotEmpty);
+      }
+    });
+
+    test('SettingsService defaults uiLanguage to en and AppStrings switches live', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      final settings = SettingsService();
+      await settings.init();
+
+      expect(settings.uiLanguage, 'en');
+      expect(AppStrings.isFrench, isFalse);
+      expect(AppStrings.t('Explore', 'Explorer'), 'Explore');
+      expect(AppStrings.countWords(1), '1 word');
+      expect(AppStrings.countWords(3), '3 words');
+
+      await settings.setUiLanguage('fr');
+      expect(settings.uiLanguageNotifier.value, 'fr');
+      expect(AppStrings.isFrench, isTrue);
+      expect(AppStrings.t('Explore', 'Explorer'), 'Explorer');
+      expect(AppStrings.countWords(1), '1 mot');
+      expect(AppStrings.countWords(3), '3 mots');
+
+      await settings.setUiLanguage('en');
     });
   });
 }
