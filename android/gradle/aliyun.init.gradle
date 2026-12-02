@@ -1,0 +1,26 @@
+def redirectRepo = { repo ->
+    if (repo instanceof MavenArtifactRepository) {
+        def u = repo.url.toString()
+        if (u.contains('dl.google.com') || u.contains('maven.google.com')) {
+            repo.setUrl('https://maven.aliyun.com/repository/google')
+        } else if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
+            repo.setUrl('https://maven.aliyun.com/repository/central')
+        } else if (u.contains('plugins.gradle.org')) {
+            repo.setUrl('https://maven.aliyun.com/repository/gradle-plugin')
+        } else if (u.contains('jcenter.bintray.com')) {
+            repo.setUrl('https://maven.aliyun.com/repository/public')
+        }
+    }
+}
+
+gradle.settingsEvaluated { settings ->
+    settings.pluginManagement.repositories.all(redirectRepo)
+    settings.dependencyResolutionManagement.repositories.all(redirectRepo)
+}
+
+allprojects {
+    buildscript {
+        repositories.all(redirectRepo)
+    }
+    repositories.all(redirectRepo)
+}
