@@ -26,6 +26,7 @@ class HighlightText extends StatefulWidget {
   final TextStyle normalStyle;
   final void Function(int id, String text)? onWordTap;
   final TextAlign textAlign;
+  final InlineSpan? leadingSpan;
 
   const HighlightText({
     super.key,
@@ -35,6 +36,7 @@ class HighlightText extends StatefulWidget {
     required this.normalStyle,
     this.onWordTap,
     this.textAlign = TextAlign.start,
+    this.leadingSpan,
   });
 
   static final RegExp _tokenRegex = RegExp(r"[a-zA-ZÀ-ÿœŒæÆ'’-]+");
@@ -267,7 +269,12 @@ class _HighlightTextState extends State<HighlightText> {
     }
     return RichText(
       textAlign: widget.textAlign,
-      text: TextSpan(children: _spans!),
+      text: TextSpan(
+        children: [
+          if (widget.leadingSpan != null) widget.leadingSpan!,
+          ..._spans!,
+        ],
+      ),
     );
   }
 }
