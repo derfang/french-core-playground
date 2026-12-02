@@ -1,0 +1,104 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:french_core_playground/models/word.dart';
+import 'package:french_core_playground/services/database_service.dart';
+import 'package:french_core_playground/services/edge_tts_service.dart';
+import 'package:french_core_playground/services/progress_service.dart';
+
+void main() {
+  group('DatabaseService French folding & models', () {
+    test('foldFrench normalizes accents, ligatures, and apostrophes', () {
+      expect(DatabaseService.foldFrench('École'), 'ecole');
+      expect(DatabaseService.foldFrench('Français'), 'francais');
+      expect(DatabaseService.foldFrench('Cœur'), 'coeur');
+      expect(DatabaseService.foldFrench('Æquo'), 'aequo');
+      expect(DatabaseService.foldFrench('J’habite'), "j'habite");
+      expect(DatabaseService.foldFrench('À côté'), 'a cote');
+    });
+
+    test('WordData parses real exported French asset (158.json - maison)', () {
+      final file = File('assets/words/158.json');
+      expect(file.existsSync(), isTrue);
+
+      final decoded =
+          json.decode(file.readAsStringSync()) as Map<String, dynamic>;
+      final data = WordData.fromJson(158, decoded);
+
+      expect(data.wordId, 158);
+      expect(data.word, 'maison');
+      expect(data.badge, 'n.f.');
+      expect(data.ipa, 'me.zɔ̃');
+      expect(data.senses, isNotEmpty);
+      expect(data.senses.first.sy, contains('demeure'));
+      expect(data.phrases, isNotEmpty);
+      expect(data.quotes, isNotEmpty);
+      expect(data.quotes.first.imageUrl, isNotNull);
+      expect(data.audioSentences, isNotEmpty);
+      expect(data.audioSentences.first.audioUrl, startsWith('https://audio.tatoeba.org/'));
+      expect(data.imageUrl, isNotNull);
+    });
+  });
+
+  group('EdgeTtsService French configuration', () {
+    test('provides distinct France and Quebec voice pools', () {
+      expect(EdgeTtsService.franceVoices, contains('fr-FR-DeniseNeural'));
+      expect(EdgeTtsService.quebecVoices, contains('fr-CA-SylvieNeural'));
+      expect(
+        EdgeTtsService.franceVoices,
+        contains(EdgeTtsService.getRandomVoice(isQuebec: false)),
+      );
+      expect(
+        EdgeTtsService.quebecVoices,
+        contains(EdgeTtsService.getRandomVoice(isQuebec: true)),
+      );
+    });
+
+    test('generateSecMsGecV2 produces deterministic 64-bit + SHA256 token', () {
+      final token = EdgeTtsService.generateSecMsGecV2(1700000000.0);
+      expect(token, matches(RegExp(r'^[0-9A-F]{16}-[0-9A-F]{64}$')));
+      expect(token, EdgeTtsService.generateSecMsGecV2(1700000000.0));
+    });
+  });
+
+  group('ProgressService SRS & cloud merge', () {
+    test('stepIntervals defines 12 stages (0 to 365 days)', () {
+      final ps = ProgressService();
+      ps.resetForTesting();
+      expect(ps.stepIntervals.length, 12);
+      expect(ps.stepIntervals.first, Duration.zero);
+      expect(ps.stepIntervals.last, const Duration(days: 365));
+    });
+
+    test('mergeFromCloud preserves known words and resolves newer timestamps', () {
+      final ps = ProgressService();
+      ps.resetForTesting();
+
+      final older = DateTime.utc(2026, 1, 1, 10, 0);
+      final newer = DateTime.utc(2026, 1, 2, 10, 0);
+
+      final res1 = ps.mergeFromCloud(
+        cloudProgressMap: {
+          '158': {
+            'WordId': 158,
+            'RememberCount': 3,
+            'PracticeDue': newer.toIso8601String(),
+            'LastReviewed': newer.toIso8601String(),
+          },
+          '99': {
+            'WordId': 99,
+            'RememberCount': 2,
+            'PracticeDue': older.toIso8601String(),
+            'LastReviewed': older.toIso8601String(),
+          },
+        },
+        cloudKnownWords: [99],
+      );
+
+      expect(res1.localUpdatedFromCloud, 1);
+      expect(ps.getProgress(158)?.rememberCount, 3);
+      expect(ps.knownWordIds.contains(99), isTrue);
+      expect(ps.getProgress(99), isNull);
+    });
+  });
+}

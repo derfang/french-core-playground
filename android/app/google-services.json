@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "783397010651",
+    "project_id": "french-core-pg-9923",
+    "storage_bucket": "french-core-pg-9923.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:783397010651:android:5e9e840ec27a1ca34120fe",
+        "android_client_info": {
+          "package_name": "com.derfang.french_core_playground"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB1nyTKs4mYAm54AQ8i7myWTlMPwKQTEng"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,5 +1,27 @@
+# Python / Data Pipeline
 data_cache/
 *.db
 *.sqlite
 __pycache__/
 .venv/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins-dependencies
+.packages
+.pub-id
+.pub/
+build/
+releases/
+firebase_cpp_sdk_windows/
+firebase_cpp_sdk_windows_*.zip
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Signing / Secrets
+*.jks
+key.properties
+local.properties

@@ -1,0 +1,42 @@
+name: french_core_playground
+description: "French Core Playground — Offline-first, multi-modal French vocabulary acquisition app."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  firebase_core: ^4.14.0
+  cloud_firestore: ^6.9.0
+  firebase_auth: ^6.6.1
+  http: ^1.6.0
+  encrypt: ^5.0.3
+  crypto: ^3.0.3
+  archive: ^4.2.0
+  audioplayers: ^6.8.1
+  path_provider: ^2.1.6
+  url_launcher: ^6.3.2
+  google_fonts: ^8.2.1
+  webview_windows: ^0.4.0
+  youtube_explode_dart: ^3.1.0
+  shared_preferences: ^2.5.5
+  video_player: ^2.14.0
+  chewie: ^1.16.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/word_dictionary.json
+    - assets/data/
+    - assets/lists/
+    - assets/words/
+    - assets/sounds/
