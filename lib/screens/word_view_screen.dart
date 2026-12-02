@@ -1269,7 +1269,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                                         ),
                                         SizedBox(width: 8),
                                         Text(
-                                          'Usage Note',
+                                          AppStrings.t('Usage Note', 'Note d\'usage'),
                                           style: TextStyle(
                                             color: Colors.amber,
                                             fontWeight: FontWeight.bold,
@@ -1299,7 +1299,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
-                                  'Definitions',
+                                  AppStrings.t('Definitions', 'Définitions'),
                                   style: theme.textTheme.titleLarge?.copyWith(
                                     fontWeight: FontWeight.bold,
                                     color: Colors.white,
@@ -1410,7 +1410,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                             if (data.senses.any((s) => s.tips.isNotEmpty)) ...[
                               SizedBox(height: 32),
                               Text(
-                                'Pro Tips',
+                                AppStrings.t('Pro Tips', 'Conseils'),
                                 style: theme.textTheme.titleLarge?.copyWith(
                                   fontWeight: FontWeight.bold,
                                   color: Colors.white,
@@ -1501,7 +1501,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                             if (data.collocations.isNotEmpty) ...[
                               SizedBox(height: 32),
                               Text(
-                                'Often used with',
+                                AppStrings.t('Often used with', 'Souvent utilisé avec'),
                                 style: theme.textTheme.titleLarge?.copyWith(
                                   fontWeight: FontWeight.bold,
                                   color: Colors.white,
@@ -1542,7 +1542,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                             if (data.phrases.isNotEmpty) ...[
                               SizedBox(height: 32),
                               Text(
-                                'Phrases & Idioms',
+                                AppStrings.t('Phrases & Idioms', 'Expressions'),
                                 style: theme.textTheme.titleLarge?.copyWith(
                                   fontWeight: FontWeight.bold,
                                   color: Colors.white,
@@ -1841,14 +1841,20 @@ class _WordViewScreenState extends State<WordViewScreen>
                                     grouped.add(
                                       _buildExtendedContentHeader(
                                         theme,
-                                        'Famous Quotes',
+                                        AppStrings.t(
+                                          'Famous Quotes',
+                                          'Citations célèbres',
+                                        ),
                                       ),
                                     );
                                     headerShown = true;
                                   } else {
                                     grouped.add(
                                       Text(
-                                        'Famous Quotes',
+                                        AppStrings.t(
+                                          'Famous Quotes',
+                                          'Citations célèbres',
+                                        ),
                                         style: theme.textTheme.titleLarge
                                             ?.copyWith(
                                               fontWeight: FontWeight.bold,
@@ -2003,14 +2009,20 @@ class _WordViewScreenState extends State<WordViewScreen>
                                     grouped.add(
                                       _buildExtendedContentHeader(
                                         theme,
-                                        'Video Clips',
+                                        AppStrings.t(
+                                          'Video Clips',
+                                          'Extraits vidéo',
+                                        ),
                                       ),
                                     );
                                     headerShown = true;
                                   } else {
                                     grouped.add(
                                       Text(
-                                        'Video Clips',
+                                        AppStrings.t(
+                                          'Video Clips',
+                                          'Extraits vidéo',
+                                        ),
                                         style: theme.textTheme.titleLarge
                                             ?.copyWith(
                                               fontWeight: FontWeight.bold,
@@ -3279,7 +3291,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                         elevation: 0,
                       ),
                       child: Text(
-                        'Should Learn',
+                        AppStrings.t('Should Learn', 'À apprendre'),
                         style: TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.bold,
@@ -3307,7 +3319,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                         elevation: 0,
                       ),
                       child: Text(
-                        'Already Knew',
+                        AppStrings.t('Already Knew', 'Déjà connu'),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
@@ -3439,7 +3451,7 @@ class _CompareWithSectionState extends State<CompareWithSection> {
         SizedBox(height: 32),
         Center(
           child: Text(
-            'Compare with',
+            AppStrings.t('Compare with', 'Comparer avec'),
             style: theme.textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.w800,
               color: Colors.purpleAccent.shade100,

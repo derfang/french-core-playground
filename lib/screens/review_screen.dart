@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../services/progress_service.dart';
 import '../services/database_service.dart';
 import '../services/word_api_service.dart';
+import '../l10n/app_strings.dart';
 import '../services/review_question_service.dart';
 import '../services/settings_service.dart';
 import '../models/word.dart';
@@ -504,7 +505,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
           ),
           child: AppBar(
             title: Text(
-              'Review Session',
+              AppStrings.t('Review Session', 'Session de révision'),
               style: TextStyle(fontWeight: FontWeight.w800),
             ),
             backgroundColor: Colors.transparent,
@@ -634,7 +635,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
             SizedBox(height: 16),
             ElevatedButton(
               onPressed: () => Navigator.pop(context),
-              child: Text('Return Home'),
+              child: Text(AppStrings.t('Return Home', 'Retour à l\'accueil')),
             ),
           ],
         ),
@@ -1855,7 +1856,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                               size: 20,
                             ),
                             SizedBox(width: 8),
-                            Text('Mark as Known'),
+                            Text(AppStrings.t('Mark as Known', 'Marquer comme connu')),
                           ],
                         ),
                       ),
@@ -1869,7 +1870,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                               size: 20,
                             ),
                             SizedBox(width: 8),
-                            Text('Move to should learn'),
+                            Text(AppStrings.t('Move to should learn', 'Déplacer vers À apprendre')),
                           ],
                         ),
                       ),

@@ -420,9 +420,9 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
             children: [
               Icon(Icons.celebration, color: Colors.amber, size: 80),
               SizedBox(height: 24),
-              Text('Session Complete!', style: TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)),
+              Text(AppStrings.t('Session Complete!', 'Session terminée !'), style: TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)),
               SizedBox(height: 12),
-              Text('All queued words processed.', style: TextStyle(color: Colors.white70, fontSize: 18)),
+              Text(AppStrings.t('All queued words processed.', 'Tous les mots ont été traités.'), style: TextStyle(color: Colors.white70, fontSize: 18)),
               SizedBox(height: 48),
               ElevatedButton(
                 onPressed: () => Navigator.pop(context),
@@ -431,7 +431,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                   padding: EdgeInsets.symmetric(horizontal: 40, vertical: 16),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                 ),
-                child: Text('Return Home', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                child: Text(AppStrings.t('Return Home', 'Retour à l\'accueil'), style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
               ),
             ],
           ),
@@ -454,7 +454,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
         child: Padding(
           padding: EdgeInsets.only(top: defaultTargetPlatform == TargetPlatform.windows ? 16.0 : 0.0),
           child: AppBar(
-            title: Text('Test', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
+            title: Text(AppStrings.t('Test', 'Test'), style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 2)),
             backgroundColor: Colors.transparent,
             elevation: 0,
           ),
@@ -552,7 +552,10 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text('Got It - Start Testing', style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                    Text(
+              AppStrings.t('Got It - Start Testing', 'Compris - Commencer le test'),
+              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            ),
                     SizedBox(width: 8),
                     Icon(Icons.arrow_forward, color: Colors.white),
                   ],
@@ -657,7 +660,10 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text('Continue', style: TextStyle(color: Colors.black, fontSize: 18, fontWeight: FontWeight.bold)),
+                        Text(
+              AppStrings.t('Continue', 'Continuer'),
+              style: TextStyle(color: Colors.black, fontSize: 18, fontWeight: FontWeight.bold),
+            ),
                         SizedBox(width: 8),
                         Icon(Icons.arrow_forward_rounded, color: Colors.black),
                       ],
@@ -1453,7 +1459,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                             size: 20,
                           ),
                           SizedBox(width: 8),
-                          Text('Mark as Known'),
+                          Text(AppStrings.t('Mark as Known', 'Marquer comme connu')),
                         ],
                       ),
                     ),
@@ -1467,7 +1473,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                             size: 20,
                           ),
                           SizedBox(width: 8),
-                          Text('Move to should learn'),
+                          Text(AppStrings.t('Move to should learn', 'Déplacer vers À apprendre')),
                         ],
                       ),
                     ),

@@ -824,17 +824,22 @@ class _HomeScreenState extends State<HomeScreen> {
                                                           ),
                                                         ),
                                                       if (option.ipa.isNotEmpty)
-                                                        Padding(
-                                                          padding:
-                                                              const EdgeInsets.only(
-                                                                left: 8,
+                                                        Flexible(
+                                                          child: Padding(
+                                                            padding:
+                                                                const EdgeInsets.only(
+                                                                  left: 8,
+                                                                ),
+                                                            child: Text(
+                                                              '/${option.ipa}/',
+                                                              style: TextStyle(
+                                                                color: Colors
+                                                                    .white38,
+                                                                fontSize: 12,
                                                               ),
-                                                          child: Text(
-                                                            '/${option.ipa}/',
-                                                            style: TextStyle(
-                                                              color: Colors
-                                                                  .white38,
-                                                              fontSize: 12,
+                                                              overflow:
+                                                                  TextOverflow
+                                                                      .ellipsis,
                                                             ),
                                                           ),
                                                         ),
@@ -1154,15 +1159,19 @@ class _HomeScreenState extends State<HomeScreen> {
                                                   ),
                                                 ),
                                               if (word.ipa.isNotEmpty)
-                                                Padding(
-                                                  padding: const EdgeInsets.only(
-                                                    left: 8,
-                                                  ),
-                                                  child: Text(
-                                                    '/${word.ipa}/',
-                                                    style: TextStyle(
-                                                      color: Colors.white38,
-                                                      fontSize: 12,
+                                                Flexible(
+                                                  child: Padding(
+                                                    padding: const EdgeInsets.only(
+                                                      left: 8,
+                                                    ),
+                                                    child: Text(
+                                                      '/${word.ipa}/',
+                                                      style: TextStyle(
+                                                        color: Colors.white38,
+                                                        fontSize: 12,
+                                                      ),
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
                                                     ),
                                                   ),
                                                 ),
