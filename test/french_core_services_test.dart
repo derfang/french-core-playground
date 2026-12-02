@@ -5,6 +5,7 @@ import 'package:french_core_playground/l10n/app_strings.dart';
 import 'package:french_core_playground/models/word.dart';
 import 'package:french_core_playground/services/database_service.dart';
 import 'package:french_core_playground/services/edge_tts_service.dart';
+import 'package:french_core_playground/services/encryption_service.dart';
 import 'package:french_core_playground/services/progress_service.dart';
 import 'package:french_core_playground/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -133,6 +134,15 @@ void main() {
       expect(AppStrings.countWords(3), '3 mots');
 
       await settings.setUiLanguage('en');
+    });
+
+    test('EncryptionService decrypts Python AES-256-CBC PKCS7 payload', () {
+      const key = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
+      const iv = 'YWJjZGVmMDEyMzQ1Njc4OQ==';
+      final encBytes = base64Decode('r0DmmMEDl+0DVhAqMzBCNdGnCmACy8hJ+If/JZ0Ceks=');
+      EncryptionService.initialize(key, iv);
+      final plain = EncryptionService.decryptFile(encBytes);
+      expect(json.decode(plain), {'Word': 'maison'});
     });
   });
 }

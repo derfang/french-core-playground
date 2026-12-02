@@ -74,9 +74,11 @@ def fetch_wiktionary_batches(words: list[str]) -> dict[str, str]:
     missing = [w for w in words if w not in cache]
     if missing:
         print(f"Fetching {len(missing)} pages from fr.wiktionary.org in batches of 50...")
+        total_batches = (len(missing) + 49) // 50
         for i in range(0, len(missing), 50):
             batch = missing[i : i + 50]
-            for attempt in range(3):
+            batch_num = i // 50 + 1
+            for attempt in range(4):
                 try:
                     r = requests.get(
                         "https://fr.wiktionary.org/w/api.php",
@@ -90,8 +92,13 @@ def fetch_wiktionary_batches(words: list[str]) -> dict[str, str]:
                             "formatversion": 2,
                         },
                         headers=HEADERS,
-                        timeout=20,
+                        timeout=25,
                     )
+                    if r.status_code == 429:
+                        wait = int(r.headers.get("Retry-After", 5 * (attempt + 1)))
+                        print(f"  Batch {batch_num} 429, sleeping {wait}s...")
+                        time.sleep(wait)
+                        continue
                     r.raise_for_status()
                     pages = r.json().get("query", {}).get("pages", [])
                     for p in pages:
@@ -101,12 +108,20 @@ def fetch_wiktionary_batches(words: list[str]) -> dict[str, str]:
                         if revs:
                             wt = revs[0].get("slots", {}).get("main", {}).get("content", "")
                         cache[title] = wt
-                    print(f"  Batch {i//50 + 1}/{(len(missing)+49)//50} fetched ({len(pages)} pages)")
+                    for orig in batch:
+                        cache.setdefault(orig, "")
+                    if batch_num == 1 or batch_num % 25 == 0 or batch_num == total_batches:
+                        print(f"  Batch {batch_num}/{total_batches} fetched ({len(pages)} pages)")
                     break
                 except Exception as e:
                     wait = 3 * (attempt + 1)
-                    print(f"  Batch retry {attempt+1} error: {e} (sleeping {wait}s)")
+                    print(f"  Batch {batch_num} retry {attempt+1} error: {e} (sleeping {wait}s)")
                     time.sleep(wait)
+            for orig in batch:
+                cache.setdefault(orig, "")
+            if batch_num % 25 == 0:
+                with open(CACHE_PATH, "w", encoding="utf-8") as f:
+                    json.dump(cache, f, ensure_ascii=False)
             time.sleep(1.5)
 
         with open(CACHE_PATH, "w", encoding="utf-8") as f:
@@ -353,6 +368,8 @@ def main():
     print("\n=== Sample Repaired Function Words ===")
     for lem in ["je", "ne", "la", "au", "notre", "leur", "histoire", "hasard"]:
         r = cur.execute("SELECT id, lemma, badge, ipa, short_meaning FROM words WHERE lemma = ?", (lem,)).fetchone()
+        if not r:
+            continue
         ex = cur.execute("SELECT best_example FROM word_senses WHERE word_id = ? ORDER BY sense_index LIMIT 1", (r[0],)).fetchone()
         print(r, "| ex:", ex[0] if ex else "")
 

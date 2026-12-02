@@ -262,8 +262,10 @@ def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
     missing = [w for w in lemmas if w not in cache]
     if missing:
         print(f"Fetching Wikimedia thumbnails for {len(missing)} words in batches of 50...")
+        total_batches = (len(missing) + 49) // 50
         for i in range(0, len(missing), 50):
             batch = missing[i : i + 50]
+            batch_num = i // 50 + 1
             for attempt in range(4):
                 try:
                     r = requests.get(
@@ -279,11 +281,11 @@ def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
                             "formatversion": 2,
                         },
                         headers=HEADERS,
-                        timeout=20,
+                        timeout=25,
                     )
                     if r.status_code == 429:
                         wait = int(r.headers.get("Retry-After", 5 * (attempt + 1)))
-                        print(f"  Image batch 429, sleeping {wait}s...")
+                        print(f"  Image batch {batch_num} 429, sleeping {wait}s...")
                         time.sleep(wait)
                         continue
                     r.raise_for_status()
@@ -299,10 +301,17 @@ def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
                         t1 = norm_map.get(orig, orig)
                         t2 = redir_map.get(t1, t1)
                         cache[orig] = page_thumbs.get(t2, "")
+                    if batch_num == 1 or batch_num % 25 == 0 or batch_num == total_batches:
+                        print(f"  Image batch {batch_num}/{total_batches} complete")
                     break
                 except Exception as e:
-                    print(f"  Image batch error (attempt {attempt+1}): {e}")
+                    print(f"  Image batch {batch_num} error (attempt {attempt+1}): {e}")
                     time.sleep(4 * (attempt + 1))
+            for orig in batch:
+                cache.setdefault(orig, "")
+            if batch_num % 25 == 0:
+                with open(IMAGES_CACHE, "w", encoding="utf-8") as f:
+                    json.dump(cache, f, ensure_ascii=False)
             time.sleep(2.2)
         with open(IMAGES_CACHE, "w", encoding="utf-8") as f:
             json.dump(cache, f, ensure_ascii=False)

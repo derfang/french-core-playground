@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import '../l10n/app_strings.dart';
+import '../services/firebase_service.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -88,6 +89,7 @@ class _LoginScreenState extends State<LoginScreen> {
           );
         }
       }
+      await AppFirebaseService.syncEncryptionKeysFromFirestore();
       if (mounted) Navigator.of(context).pop(true);
     } on FirebaseAuthException catch (e) {
       String msg;

@@ -126,11 +126,12 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
     }
 
     await EncryptionService.loadFromLocalStorage();
+    await AppFirebaseService.syncEncryptionKeysFromFirestore();
     if (mounted) {
       setState(() {
         _status = AppStrings.t(
-          'Loading French dictionary (1,000 words)...',
-          'Chargement du dictionnaire (1 000 mots)…',
+          'Loading French dictionary...',
+          'Chargement du dictionnaire français…',
         );
       });
     }

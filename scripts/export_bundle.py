@@ -10,6 +10,8 @@ Exports `data_cache/master_fr.db` into `assets/` for local-first Flutter develop
   - assets/words/{id}.json              (1,000 per-word rich JSONs matching WordData)
 """
 
+import argparse
+import base64
 import json
 import os
 import sqlite3
@@ -19,12 +21,41 @@ DB_PATH = "data_cache/master_fr.db"
 ASSETS_DIR = "assets"
 
 
-def main():
-    os.makedirs(f"{ASSETS_DIR}/data", exist_ok=True)
-    os.makedirs(f"{ASSETS_DIR}/lists", exist_ok=True)
-    os.makedirs(f"{ASSETS_DIR}/words", exist_ok=True)
+def encrypt_aes_cbc(raw_bytes: bytes, key_b64: str, iv_b64: str) -> bytes:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives import padding
 
-    conn = sqlite3.connect(DB_PATH)
+    key = base64.b64decode(key_b64)
+    iv = base64.b64decode(iv_b64)
+    padder = padding.PKCS7(128).padder()
+    padded = padder.update(raw_bytes) + padder.finalize()
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return encryptor.update(padded) + encryptor.finalize()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Export Flutter assets & optional encrypted API payloads.")
+    parser.add_argument("--db", default=DB_PATH)
+    parser.add_argument("--assets-dir", default=ASSETS_DIR)
+    parser.add_argument("--bundled-limit", type=int, default=1000, help="Max rank to keep bundled in assets/words/")
+    parser.add_argument("--api-out-dir", default=None, help="Optional dir to write {id}.enc payloads for remote api branch")
+    parser.add_argument("--encrypt-key", default=os.environ.get("API_ENC_KEY"))
+    parser.add_argument("--encrypt-iv", default=os.environ.get("API_ENC_IV"))
+    args = parser.parse_args()
+
+    assets_dir = args.assets_dir
+    os.makedirs(f"{assets_dir}/data", exist_ok=True)
+    os.makedirs(f"{assets_dir}/lists", exist_ok=True)
+    os.makedirs(f"{assets_dir}/words", exist_ok=True)
+
+    api_words_dir = None
+    if args.api_out_dir:
+        api_words_dir = os.path.join(args.api_out_dir, "words")
+        os.makedirs(api_words_dir, exist_ok=True)
+        if not args.encrypt_key or not args.encrypt_iv:
+            raise SystemExit("ERROR: --api-out-dir requires --encrypt-key and --encrypt-iv (or API_ENC_KEY/API_ENC_IV)")
+
+    conn = sqlite3.connect(args.db)
     cur = conn.cursor()
 
     words = cur.execute(
@@ -199,14 +230,32 @@ def main():
             "ZannWordImage": main_img,
         }
 
-        with open(f"{ASSETS_DIR}/words/{wid}.json", "w", encoding="utf-8") as wf:
-            json.dump(payload, wf, ensure_ascii=False)
+        payload_str = json.dumps(payload, ensure_ascii=False)
+        if rank <= args.bundled_limit:
+            with open(f"{assets_dir}/words/{wid}.json", "w", encoding="utf-8") as wf:
+                wf.write(payload_str)
+        if api_words_dir:
+            enc_bytes = encrypt_aes_cbc(
+                payload_str.encode("utf-8"),
+                args.encrypt_key,
+                args.encrypt_iv,
+            )
+            with open(os.path.join(api_words_dir, f"{wid}.enc"), "wb") as ef:
+                ef.write(enc_bytes)
+
+    # Prune any bundled files beyond bundled_limit if re-exporting cleanly
+    bundled_set = {wid for wid, _, _, rank, *_ in words if rank <= args.bundled_limit}
+    for existing_name in os.listdir(f"{assets_dir}/words"):
+        if existing_name.endswith(".json"):
+            stem = existing_name[:-5]
+            if stem.isdigit() and int(stem) not in bundled_set:
+                os.remove(os.path.join(f"{assets_dir}/words", existing_name))
 
     # Write core index files
-    with open(f"{ASSETS_DIR}/word_dictionary.json", "w", encoding="utf-8") as f:
+    with open(f"{assets_dir}/word_dictionary.json", "w", encoding="utf-8") as f:
         json.dump(dict_entries, f, ensure_ascii=False)
 
-    with open(f"{ASSETS_DIR}/data/frequency_ranking.json", "w", encoding="utf-8") as f:
+    with open(f"{assets_dir}/data/frequency_ranking.json", "w", encoding="utf-8") as f:
         json.dump(freq_ids, f)
 
     # Lemma map: form -> word_id (prefer higher-frequency/lower-id lemma on collision)
@@ -225,7 +274,7 @@ def main():
     for wid, lem in cur.execute("SELECT id, lemma FROM words ORDER BY rank ASC"):
         lemma_map[lem.lower()] = wid
 
-    with open(f"{ASSETS_DIR}/data/lemma_map.json", "w", encoding="utf-8") as f:
+    with open(f"{assets_dir}/data/lemma_map.json", "w", encoding="utf-8") as f:
         json.dump(lemma_map, f, ensure_ascii=False)
 
     # Curriculums
@@ -237,20 +286,32 @@ def main():
         "Noms_Genre_M_F": noun_ids,
         "Homophones_et_Pieges": homophone_ids,
     }
+    if len(freq_ids) > 1000:
+        curriculums["Top_2500_Courant"] = freq_ids[1000:2500]
+    if len(freq_ids) > 2500:
+        curriculums["Top_5000_Intermediaire"] = freq_ids[2500:5000]
+    if len(freq_ids) > 5000:
+        curriculums["Top_10000_Avance"] = freq_ids[5000:10000]
+    if len(freq_ids) > 10000:
+        curriculums["Top_21000_Complet"] = freq_ids[10000:]
+
     for cname, id_list in curriculums.items():
-        with open(f"{ASSETS_DIR}/lists/{cname}.json", "w", encoding="utf-8") as f:
+        with open(f"{assets_dir}/lists/{cname}.json", "w", encoding="utf-8") as f:
             json.dump({"uw": ",".join(str(x) for x in id_list)}, f)
 
     # Final audit
-    word_files = os.listdir(f"{ASSETS_DIR}/words")
-    dict_kb = os.path.getsize(f"{ASSETS_DIR}/word_dictionary.json") / 1024
-    lem_kb = os.path.getsize(f"{ASSETS_DIR}/data/lemma_map.json") / 1024
+    word_files = os.listdir(f"{assets_dir}/words")
+    api_files = os.listdir(api_words_dir) if api_words_dir else []
+    dict_kb = os.path.getsize(f"{assets_dir}/word_dictionary.json") / 1024
+    lem_kb = os.path.getsize(f"{assets_dir}/data/lemma_map.json") / 1024
 
     print("\n=== Phase 1 Export & Audit Complete ===")
     print(f"word_dictionary.json   : {len(dict_entries)} words ({dict_kb:.1f} KB)")
     print(f"frequency_ranking.json : {len(freq_ids)} ranked IDs")
     print(f"lemma_map.json         : {len(lemma_map)} surface forms ({lem_kb:.1f} KB)")
-    print(f"assets/words/*.json    : {len(word_files)} files")
+    print(f"assets/words/*.json    : {len(word_files)} files (bundled limit: {args.bundled_limit})")
+    if api_words_dir:
+        print(f"api_out/words/*.enc    : {len(api_files)} encrypted files")
     print(f"Total senses exported  : {total_senses_exported}")
     print(f"Words missing example  : {words_without_examples}")
     print("Curriculums:")

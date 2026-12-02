@@ -40,7 +40,20 @@ class DatabaseService {
   static Map<int, int> _frequencyRanks = {};
   static Map<String, int> _lemmaMap = {};
 
-  static final List<String> availableCurriculums = [
+  static const List<String> _allCurriculumKeys = [
+    'Top_250_Essentiels',
+    'Top_500_Quotidien',
+    'Top_1000_Avance',
+    'Top_2500_Courant',
+    'Top_5000_Intermediaire',
+    'Top_10000_Avance',
+    'Top_21000_Complet',
+    'Verbes_Essentiels',
+    'Noms_Genre_M_F',
+    'Homophones_et_Pieges',
+  ];
+
+  static List<String> availableCurriculums = [
     'Top_250_Essentiels',
     'Top_500_Quotidien',
     'Top_1000_Avance',
@@ -53,6 +66,10 @@ class DatabaseService {
     'Top_250_Essentiels': 'Top 250 Essentiels',
     'Top_500_Quotidien': '251–500 Quotidien',
     'Top_1000_Avance': '501–1000 Avancé',
+    'Top_2500_Courant': '1001–2500 Courant',
+    'Top_5000_Intermediaire': '2501–5000 Intermédiaire',
+    'Top_10000_Avance': '5001–10000 Avancé',
+    'Top_21000_Complet': '10001–21000+ Complet',
     'Verbes_Essentiels': 'Verbes Essentiels',
     'Noms_Genre_M_F': 'Noms (Masculin / Féminin)',
     'Homophones_et_Pieges': 'Homophones & Pièges',
@@ -156,6 +173,18 @@ class DatabaseService {
       _lemmaMap = await compute(_parseLemmaMap, lemmaString);
     } catch (e) {
       debugPrint('Error loading lemma map: $e');
+    }
+
+    // Discover which curriculum lists exist in bundled assets
+    final List<String> foundCurriculums = [];
+    for (final key in _allCurriculumKeys) {
+      try {
+        await rootBundle.loadString('assets/lists/$key.json');
+        foundCurriculums.add(key);
+      } catch (_) {}
+    }
+    if (foundCurriculums.isNotEmpty) {
+      availableCurriculums = foundCurriculums;
     }
   }
 

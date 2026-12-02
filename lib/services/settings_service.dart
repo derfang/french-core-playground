@@ -172,6 +172,8 @@ class SettingsService {
         options: isDuck ? {AVAudioSessionOptions.duckOthers} : {},
       ),
     );
-    AudioPlayer.global.setAudioContext(audioContext);
+    try {
+      AudioPlayer.global.setAudioContext(audioContext).catchError((_) {});
+    } catch (_) {}
   }
 }
