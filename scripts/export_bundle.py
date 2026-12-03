@@ -194,11 +194,31 @@ def main():
             for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
         ]
 
-        # Image
-        im_row = cur.execute(
-            "SELECT original_url FROM word_images WHERE word_id = ? LIMIT 1", (wid,)
-        ).fetchone()
-        main_img = im_row[0] if im_row else ""
+        # Images (main + per-sense ZannSenses)
+        cols_img = {r[1] for r in cur.execute("PRAGMA table_info(word_images)").fetchall()}
+        if "sense_index" in cols_img:
+            im_rows = cur.execute(
+                "SELECT coalesce(sense_index, 0), original_url FROM word_images WHERE word_id = ? ORDER BY sense_index ASC, id ASC",
+                (wid,),
+            ).fetchall()
+        else:
+            im_rows = [
+                (0, r[0])
+                for r in cur.execute(
+                    "SELECT original_url FROM word_images WHERE word_id = ? ORDER BY id ASC",
+                    (wid,),
+                ).fetchall()
+            ]
+        img_by_sense = {}
+        for s_idx_img, img_u in im_rows:
+            if img_u and s_idx_img not in img_by_sense:
+                img_by_sense[s_idx_img] = img_u
+        main_img = img_by_sense.get(0) or (im_rows[0][1] if im_rows else "")
+        zann_senses = []
+        for s_idx_s, s_obj in enumerate(senses_json):
+            s_img = img_by_sense.get(s_idx_s)
+            if s_img:
+                zann_senses.append({"id": s_obj["id"], "ImageSrc": s_img})
 
         # Phrases / Derived expressions
         phrases_json = [{"do": p, "de": "", "ex": "", "ty": "expression"} for p in (exprs + derived)[:8]]
@@ -216,6 +236,7 @@ def main():
             "Ipa": ipa,
             "Usage": "",
             "Senses": senses_json,
+            "ZannSenses": zann_senses,
             "Phrases": phrases_json,
             "Compounds": [],
             "Quotes": quotes_str_list,

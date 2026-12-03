@@ -1,0 +1,114 @@
+name: French Core Pixabay Multi-Sense Cron
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      stock_limit:
+        description: 'Max words to enrich with multi-sense Pixabay photos this run'
+        required: false
+        default: '350'
+        type: string
+      max_requests:
+        description: 'Hard Pixabay API request budget this run'
+        required: false
+        default: '1100'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-fr-database
+  cancel-in-progress: false
+
+jobs:
+  enrich-images:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          pip install requests cryptography huggingface_hub
+
+      - name: Download master_fr.db from database-latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data_cache
+          gh release download database-latest --pattern "master_fr.db" --dir data_cache
+
+      - name: Enrich Multi-Sense Photos via Pixabay (Gentle Rate Limit)
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PIXABAY_API_KEYS: ${{ secrets.PIXABAY_API_KEYS }}
+        run: |
+          python scripts/ingest_stock_images.py \
+            --stock-limit "${{ inputs.stock_limit || '350' }}" \
+            --max-requests "${{ inputs.max_requests || '1100' }}" \
+            --delay 1.8
+
+      - name: Mirror New Images Encrypted to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/mirror_media_hf.py --workers 4
+
+      - name: Export Bundled Assets & Encrypted API Payloads
+        env:
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/export_bundle.py --bundled-limit 1000 --api-out-dir api_out
+
+      - name: Verify Dataset Integrity
+        env:
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/verify_dataset.py --api-dir api_out
+
+      - name: Publish Encrypted Words to api Branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf /tmp/api_publish
+          mkdir -p /tmp/api_publish
+          cp -r api_out/words /tmp/api_publish/words
+          git checkout --orphan api-publish
+          git rm -rf --quiet . || true
+          mv /tmp/api_publish/words ./words
+          git add words
+          git commit -m "api: update multi-sense encrypted French word payloads"
+          git push --force origin HEAD:api
+          rm -rf words api_out
+          git checkout -f main
+
+      - name: Update Bundled Top-1000 Sense Images on main (if changed)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          git add assets/words/
+          if ! git diff --cached --quiet; then
+            git commit -m "data: update bundled word sense images [skip ci]"
+            git push origin main
+          fi
+
+      - name: Update database-latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY=$(cat data_cache/audit_report.md)
+          gh release upload database-latest data_cache/master_fr.db data_cache/audit_report.json data_cache/audit_report.md --clobber
+          gh release edit database-latest --notes "$BODY"
