@@ -97,7 +97,10 @@ class MediaCacheService {
       final response = await http
           .get(
             Uri.parse(url),
-            headers: {'User-Agent': 'FrenchCorePlayground/1.0'},
+            headers: {
+              'User-Agent':
+                  'FrenchCorePlayground/1.0 (https://github.com/derfang/french-core-playground)',
+            },
           )
           .timeout(const Duration(seconds: 6));
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
@@ -110,23 +113,40 @@ class MediaCacheService {
     return null;
   }
 
+  /// Converts a remote image URL to its encrypted Hugging Face mirror URL,
+  /// matching `worddown`'s sharded path layout and `scripts/mirror_media_hf.py`.
+  static String? toHuggingFaceUrl(String originalUrl) {
+    try {
+      final parsed = Uri.parse(originalUrl);
+      if (parsed.pathSegments.isEmpty) return null;
+      final seg = parsed.pathSegments.last.trim();
+      if (seg.isEmpty || !seg.contains('.')) return null;
+      var safeName = seg.startsWith('x00') ? 'img_$seg' : seg;
+      safeName = safeName
+          .replaceAll('/', '_')
+          .replaceAll('\\', '_')
+          .replaceAll(':', '_');
+      final padded = safeName.padRight(4, '_');
+      final p1 = padded.substring(0, 2).toLowerCase();
+      final p2 = padded.substring(2, 4).toLowerCase();
+      return 'https://huggingface.co/datasets/derfang/french-core-media'
+          '/resolve/main/images/$p1/$p2/${Uri.encodeComponent('$safeName.enc')}';
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<File?> fetchAndDecryptFromHuggingFace(
     int wordId,
     String originalUrl,
   ) async {
     if (!EncryptionService.isInitialized) return null;
+    final hfUrl = toHuggingFaceUrl(originalUrl);
+    if (hfUrl == null) return null;
     try {
-      final filename = Uri.parse(originalUrl).pathSegments.last;
-      if (filename.isEmpty || !filename.contains('.')) return null;
-      final safeName = filename.startsWith('x00') ? 'img_$filename' : filename;
-      final p1 = safeName.substring(0, 2).toLowerCase();
-      final p2 = safeName.substring(2, 4).toLowerCase();
-      final hfUrl =
-          'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/$p1/$p2/$safeName.enc';
-
       final response = await http
           .get(Uri.parse(hfUrl))
-          .timeout(const Duration(milliseconds: 2500));
+          .timeout(const Duration(milliseconds: 3500));
       if (response.statusCode != 200) return null;
 
       final plainBytes = EncryptionService.decryptBytes(response.bodyBytes);
@@ -148,6 +168,16 @@ class MediaCacheService {
       return local;
     }
 
+    // Prefer our encrypted Hugging Face CDN mirror first when unlocked
+    if (EncryptionService.isInitialized) {
+      final mirrored = await fetchAndDecryptFromHuggingFace(wordId, originalUrl);
+      if (mirrored != null &&
+          await mirrored.exists() &&
+          await mirrored.length() > 0) {
+        return mirrored;
+      }
+    }
+
     final downloaded = await cacheSingleMedia(wordId, originalUrl);
     if (downloaded != null &&
         await downloaded.exists() &&
@@ -155,7 +185,7 @@ class MediaCacheService {
       return downloaded;
     }
 
-    return await fetchAndDecryptFromHuggingFace(wordId, originalUrl);
+    return null;
   }
 
   static Future<void> cacheWordMedia(int wordId, WordData data) async {

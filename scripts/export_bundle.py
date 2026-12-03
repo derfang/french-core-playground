@@ -25,8 +25,8 @@ def encrypt_aes_cbc(raw_bytes: bytes, key_b64: str, iv_b64: str) -> bytes:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
     from cryptography.hazmat.primitives import padding
 
-    key = base64.b64decode(key_b64)
-    iv = base64.b64decode(iv_b64)
+    key = base64.b64decode(key_b64.strip().lstrip("\ufeff"))
+    iv = base64.b64decode(iv_b64.strip().lstrip("\ufeff"))
     padder = padding.PKCS7(128).padder()
     padded = padder.update(raw_bytes) + padder.finalize()
     encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()

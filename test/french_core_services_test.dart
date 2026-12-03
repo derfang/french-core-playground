@@ -6,6 +6,7 @@ import 'package:french_core_playground/models/word.dart';
 import 'package:french_core_playground/services/database_service.dart';
 import 'package:french_core_playground/services/edge_tts_service.dart';
 import 'package:french_core_playground/services/encryption_service.dart';
+import 'package:french_core_playground/services/media_cache_service.dart';
 import 'package:french_core_playground/services/progress_service.dart';
 import 'package:french_core_playground/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -143,6 +144,19 @@ void main() {
       EncryptionService.initialize(key, iv);
       final plain = EncryptionService.decryptFile(encBytes);
       expect(json.decode(plain), {'Word': 'maison'});
+    });
+
+    test('MediaCacheService.toHuggingFaceUrl builds sharded HF dataset URL', () {
+      const wmUrl =
+          'https://thumb.wikimedia.org/wikipedia/commons/thumb/8/80/MaisonCausapscal.JPG/500px-MaisonCausapscal.JPG?utm_source=fr.wikipedia.org';
+      expect(
+        MediaCacheService.toHuggingFaceUrl(wmUrl),
+        'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/50/0p/500px-MaisonCausapscal.JPG.enc',
+      );
+      expect(
+        MediaCacheService.toHuggingFaceUrl('https://example.com/a.jpg'),
+        'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a./jp/a.jpg.enc',
+      );
     });
   });
 }

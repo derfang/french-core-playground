@@ -13,9 +13,15 @@ on:
         required: false
         default: 'false'
         type: string
+      skip_enrichment:
+        description: 'Reuse master_fr.db from database-latest and only run Plan B images + HF mirror + export/verify (true/false)'
+        required: false
+        default: 'false'
+        type: string
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: build-fr-database
@@ -35,9 +41,10 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install requests beautifulsoup4 cryptography
+          pip install requests beautifulsoup4 cryptography huggingface_hub
 
       - name: Download Lexique 3.83 & Verbarium French Dictionary
+        if: inputs.skip_enrichment != 'true'
         run: |
           python -c "
           import os, requests, zipfile, io, gzip, shutil
@@ -61,28 +68,71 @@ jobs:
           print('Core corpora downloaded.')
           "
 
-      - name: Download existing master_fr.db from Release (if any)
+      - name: Download existing master_fr.db from Release or 21k Artifact
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release download database-latest --pattern "master_fr.db" --dir data_cache || echo "Starting fresh master_fr.db"
+          gh release download database-latest --pattern "master_fr.db" --dir data_cache || echo "No release DB found"
+          COUNT=0
+          if [ -f "data_cache/master_fr.db" ]; then
+            COUNT=$(python -c "import sqlite3; c=sqlite3.connect('data_cache/master_fr.db'); print(c.execute('SELECT COUNT(*) FROM words').fetchone()[0])")
+          fi
+          if [ "${{ inputs.skip_enrichment }}" = "true" ] && [ "$COUNT" -lt 20000 ]; then
+            echo "Release DB has $COUNT words; fetching 21,034-word artifact from run 46987537355..."
+            rm -f data_cache/master_fr.db
+            gh run download 46987537355 -n "master-fr-database" --dir data_cache
+          fi
 
       - name: Build Core Registry
+        if: inputs.skip_enrichment != 'true'
         run: |
           python scripts/build_core_db.py --limit "${{ inputs.limit || '25000' }}"
 
       - name: Enrich from French Wiktionary
+        if: inputs.skip_enrichment != 'true'
         run: |
           python scripts/enrich_wiktionary.py
 
       - name: Ingest Wikiquote FR & Wikipedia FR Images
+        if: inputs.skip_enrichment != 'true'
         run: |
           python scripts/ingest_quotes_images.py
 
       - name: Ingest Tatoeba Native Audio Sentences
-        if: inputs.skip_tatoeba != 'true'
+        if: inputs.skip_tatoeba != 'true' && inputs.skip_enrichment != 'true'
         run: |
           python scripts/ingest_tatoeba.py
+
+      - name: Clean Non-Noun Wikipedia Homonyms & Enrich Plan B Stock/Commons Images
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          python -c "
+          import sqlite3
+          c = sqlite3.connect('data_cache/master_fr.db')
+          cur = c.cursor()
+          cur.execute(\"\"\"
+            DELETE FROM word_images
+            WHERE source = 'wikipedia_fr'
+              AND word_id IN (
+                SELECT id FROM words
+                WHERE primary_pos_fr != 'nom' AND lemma NOT IN ('penser', 'jouer')
+              )
+          \"\"\")
+          print('Pruned non-noun Wikipedia homonym images:', cur.rowcount)
+          c.commit()
+          c.close()
+          "
+          python scripts/ingest_stock_images.py --commons-limit 1500 --stock-limit 2500
+
+      - name: Mirror Word & Author Images Encrypted to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/mirror_media_hf.py --workers 4
 
       - name: Export Bundled Assets & Encrypted API Payloads
         env:

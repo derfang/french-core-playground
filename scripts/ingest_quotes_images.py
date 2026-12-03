@@ -20,7 +20,9 @@ import requests
 DB_PATH = "data_cache/master_fr.db"
 QUOTES_CACHE = "data_cache/wikiquote_authors.json"
 IMAGES_CACHE = "data_cache/wikipedia_images.json"
-HEADERS = {"User-Agent": "FrenchCorePlayground/1.0 (educational vocabulary builder)"}
+HEADERS = {
+    "User-Agent": "FrenchCorePlayground/1.0 (https://github.com/derfang/french-core-playground)"
+}
 
 FRENCH_AUTHORS = [
     ("Victor Hugo", "Écrivain français"),
@@ -252,6 +254,32 @@ def fetch_authors():
     return results
 
 
+def _is_homonym_noise(extract: str) -> bool:
+    low = (extract or "").lower()
+    if not low:
+        return False
+    noise_markers = (
+        "est une commune",
+        "commune française",
+        "est un genre d",
+        "est une espèce",
+        "genre de passereaux",
+        "taxon",
+        "est un homme politique",
+        "est une femme politique",
+        "est un écrivain",
+        "est une écrivaine",
+        "est un acteur",
+        "est une actrice",
+        "est un chanteur",
+        "est une chanteuse",
+        "est un film",
+        "est une série télévisée",
+        "page d'homonymie",
+    )
+    return any(m in low for m in noise_markers)
+
+
 def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
     if os.path.exists(IMAGES_CACHE):
         with open(IMAGES_CACHE, "r", encoding="utf-8") as f:
@@ -272,9 +300,12 @@ def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
                         "https://fr.wikipedia.org/w/api.php",
                         params={
                             "action": "query",
-                            "prop": "pageimages",
+                            "prop": "pageimages|extracts",
                             "piprop": "thumbnail",
                             "pithumbsize": 500,
+                            "exsentences": 1,
+                            "explaintext": 1,
+                            "exintro": 1,
                             "redirects": 1,
                             "titles": "|".join(batch),
                             "format": "json",
@@ -295,7 +326,12 @@ def fetch_wikipedia_images(lemmas: list[str]) -> dict[str, str]:
                     page_thumbs = {}
                     for p in data.get("pages", []):
                         src = p.get("thumbnail", {}).get("source", "")
-                        if src and not any(bad in src.lower() for bad in [".svg", "disambig", "homonymie", "pictogram", "flag_of"]):
+                        ext = p.get("extract", "")
+                        if (
+                            src
+                            and not _is_homonym_noise(ext)
+                            and not any(bad in src.lower() for bad in [".svg", "disambig", "homonymie", "pictogram", "flag_of"])
+                        ):
                             page_thumbs[p["title"]] = src
                     for orig in batch:
                         t1 = norm_map.get(orig, orig)
@@ -366,14 +402,24 @@ def main():
                 (wid, author, role, q_text, thumb),
             )
 
-    # 2. Images (fetch for nouns/adjectives/verbs — concrete nouns match best, we check all 1000 cleanly)
+    # 2. Images: query French Wikipedia only for nouns (+ a tiny visual verb set)
+    # to eliminate homonym false positives like 'passer' -> sparrow bird.
     words = cur.execute("SELECT id, lemma, primary_pos_fr FROM words ORDER BY rank").fetchall()
-    lemmas_for_img = [lem for _, lem, pos_fr in words if pos_fr in ("nom", "adjectif", "verbe")]
+    lemmas_for_img = [
+        lem for _, lem, pos_fr in words
+        if pos_fr == "nom" or lem in ("penser", "jouer")
+    ]
+    allowed_img_lemmas = set(lemmas_for_img)
     img_cache = fetch_wikipedia_images(lemmas_for_img)
 
-    cur.execute("DELETE FROM word_images")
+    cur.execute("DELETE FROM word_images WHERE source = 'wikipedia_fr' OR source = ''")
+    existing_non_wiki = {
+        r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_images")
+    }
     img_count = 0
     for wid, lem, pos_fr in words:
+        if lem not in allowed_img_lemmas or wid in existing_non_wiki:
+            continue
         url = img_cache.get(lem, "")
         if url:
             cur.execute(
