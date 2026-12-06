@@ -43,7 +43,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Cleared ${stats.count} word definitions (${stats.formattedSize}). Words will re-fetch fresh when viewed.'),
+        content: Text(
+          AppStrings.t(
+            'Cleared ${stats.count} word definitions (${stats.formattedSize}). Words will re-fetch fresh when viewed.',
+            '${stats.count} définitions supprimées (${stats.formattedSize}). Les mots seront rechargés à la consultation.',
+          ),
+        ),
         backgroundColor: const Color(0xFF1E293B),
       ),
     );
@@ -55,7 +60,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Cleared ${stats.count} pronunciation audio files (${stats.formattedSize}).'),
+        content: Text(
+          AppStrings.t(
+            'Cleared ${stats.count} pronunciation audio files (${stats.formattedSize}).',
+            '${stats.count} fichiers audio supprimés (${stats.formattedSize}).',
+          ),
+        ),
         backgroundColor: const Color(0xFF1E293B),
       ),
     );
@@ -67,7 +77,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Cleared ${stats.count} images and media illustrations (${stats.formattedSize}).'),
+        content: Text(
+          AppStrings.t(
+            'Cleared ${stats.count} images and media illustrations (${stats.formattedSize}).',
+            '${stats.count} images et illustrations supprimées (${stats.formattedSize}).',
+          ),
+        ),
         backgroundColor: const Color(0xFF1E293B),
       ),
     );
@@ -78,21 +93,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1E293B),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
-            SizedBox(width: 8),
-            Text('Clear All Cache?', style: TextStyle(color: Colors.white, fontSize: 18)),
+            const Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
+            const SizedBox(width: 8),
+            Text(
+              AppStrings.t('Clear All Cache?', 'Vider tout le cache ?'),
+              style: const TextStyle(color: Colors.white, fontSize: 18),
+            ),
           ],
         ),
-        content: const Text(
-          'This will remove all downloaded word definitions, pronunciation audio, and media illustrations.\n\nYour learning progress, streaks, and account data will NOT be affected.',
-          style: TextStyle(color: Colors.white70),
+        content: Text(
+          AppStrings.t(
+            'This will remove all downloaded word definitions, pronunciation audio, and media illustrations.\n\nYour learning progress, streaks, and account data will NOT be affected.',
+            'Cela supprimera toutes les définitions, audios de prononciation et illustrations téléchargés.\n\nVotre progression, vos séries et vos données de compte ne seront PAS affectées.',
+          ),
+          style: const TextStyle(color: Colors.white70),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white60)),
+            child: Text(
+              AppStrings.t('Cancel', 'Annuler'),
+              style: const TextStyle(color: Colors.white60),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -100,7 +124,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Clear All'),
+            child: Text(AppStrings.t('Clear All', 'Tout vider')),
           ),
         ],
       ),
@@ -112,7 +136,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Cleared all cache (${freed.formattedTotalSize} freed across ${freed.totalCount} items).'),
+          content: Text(
+            AppStrings.t(
+              'Cleared all cache (${freed.formattedTotalSize} freed across ${freed.totalCount} items).',
+              'Tout le cache vidé (${freed.formattedTotalSize} libérés sur ${freed.totalCount} éléments).',
+            ),
+          ),
           backgroundColor: const Color(0xFF1E293B),
         ),
       );
@@ -144,7 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Padding(
           padding: EdgeInsets.only(top: defaultTargetPlatform == TargetPlatform.windows ? 16.0 : 0.0),
           child: AppBar(
-            title: Text('Settings', style: TextStyle(fontWeight: FontWeight.w800)),
+            title: Text(AppStrings.t('Settings', 'Paramètres'), style: const TextStyle(fontWeight: FontWeight.w800)),
             backgroundColor: Colors.transparent,
             elevation: 0,
           ),
@@ -276,8 +305,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Logged in as', style: TextStyle(color: Colors.white54, fontSize: 12)),
-                                Text(user.email ?? 'Unknown', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                                Text(AppStrings.t('Logged in as', 'Connecté en tant que'), style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                                Text(user.email ?? AppStrings.t('Unknown', 'Inconnu'), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
                               ],
                             ),
                           ),
@@ -286,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               await EncryptionService.clearLocalStorage();
                               await FirebaseAuth.instance.signOut();
                             },
-                            child: Text('Log Out', style: TextStyle(color: Colors.redAccent)),
+                            child: Text(AppStrings.t('Log Out', 'Se déconnecter'), style: const TextStyle(color: Colors.redAccent)),
                           )
                         ],
                       ),
@@ -297,7 +326,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         Navigator.push(context, MaterialPageRoute(builder: (_) => LoginScreen()));
                       },
                       icon: Icon(Icons.cloud_sync, color: Colors.black87),
-                      label: Text('Sign In to Sync Progress', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
+                      label: Text(AppStrings.t('Sign In to Sync Progress', 'Se connecter pour synchroniser'), style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.bold)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: theme.primaryColor,
                         padding: EdgeInsets.symmetric(vertical: 16),
@@ -308,7 +337,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               SizedBox(height: 32),
               Text(
-                'Question Types',
+                AppStrings.t('Question Types', 'Types de questions'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
@@ -316,64 +345,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               SizedBox(height: 16),
               _buildToggle(
-                'Meaning Selection',
-                'Choose the correct definition from 4 options.',
+                AppStrings.t('Meaning Selection', 'Choix de la définition'),
+                AppStrings.t(
+                  'Choose the correct definition from 4 options.',
+                  'Choisissez la bonne définition parmi 4 options.',
+                ),
                 _settingsService.enableMeaningQuestion,
                 (val) {
                   setState(() => _settingsService.setMeaningQuestion(val));
                 }
               ),
               _buildToggle(
-                'Quote Fill-in-the-Blank',
-                'Complete famous quotes with the missing word.',
+                AppStrings.t('Quote Fill-in-the-Blank', 'Citation à compléter'),
+                AppStrings.t(
+                  'Complete famous quotes with the missing word.',
+                  'Complétez des citations célèbres avec le mot manquant.',
+                ),
                 _settingsService.enableQuoteQuestion,
                 (val) {
                   setState(() => _settingsService.setQuoteQuestion(val));
                 }
               ),
               _buildToggle(
-                'Synonym / Antonym Matching',
-                'Identify related or opposite words.',
+                AppStrings.t('Synonym / Antonym Matching', 'Association synonyme / antonyme'),
+                AppStrings.t(
+                  'Identify related or opposite words.',
+                  'Identifiez des mots proches ou opposés.',
+                ),
                 _settingsService.enableSynonymQuestion,
                 (val) {
                   setState(() => _settingsService.setSynonymQuestion(val));
                 }
               ),
               _buildToggle(
-                'Audio Listening Challenge',
-                'Listen to the word and select the correct meaning.',
+                AppStrings.t('Audio Listening Challenge', 'Défi d\'écoute audio'),
+                AppStrings.t(
+                  'Listen to the word and select the correct meaning.',
+                  'Écoutez le mot et sélectionnez sa signification.',
+                ),
                 _settingsService.enableSpellingQuestion,
                 (val) {
                   setState(() => _settingsService.setSpellingQuestion(val));
                 }
               ),
               _buildToggle(
-                'Compare With',
-                'Distinguish between two easily confused words.',
+                AppStrings.t('Compare With', 'Comparer avec'),
+                AppStrings.t(
+                  'Distinguish between two easily confused words.',
+                  'Distinguez deux mots souvent confondus.',
+                ),
                 _settingsService.enableCompareQuestion,
                 (val) {
                   setState(() => _settingsService.setCompareQuestion(val));
                 }
               ),
               _buildToggle(
-                'Antonym Questions',
-                'Identify opposites of the target word.',
+                AppStrings.t('Antonym Questions', 'Questions d\'antonymes'),
+                AppStrings.t(
+                  'Identify opposites of the target word.',
+                  'Identifiez le contraire du mot cible.',
+                ),
                 _settingsService.enableAntonymQuestion,
                 (val) {
                   setState(() => _settingsService.setAntonymQuestion(val));
                 }
               ),
               _buildToggle(
-                'Example Questions',
-                'Fill in the blank for dictionary example sentences.',
+                AppStrings.t('Example Questions', 'Phrases d\'exemple'),
+                AppStrings.t(
+                  'Fill in the blank for dictionary example sentences.',
+                  'Complétez le mot manquant dans des phrases d\'exemple.',
+                ),
                 _settingsService.enableExampleQuestion,
                 (val) {
                   setState(() => _settingsService.setExampleQuestion(val));
                 }
               ),
               _buildToggle(
-                'Misspelling Questions',
-                'Identify the correct spelling from common misspellings.',
+                AppStrings.t('Misspelling Questions', 'Pièges orthographiques'),
+                AppStrings.t(
+                  'Identify the correct spelling from common misspellings.',
+                  'Repérez la bonne orthographe parmi des erreurs courantes.',
+                ),
                 _settingsService.enableMisspellingQuestion,
                 (val) {
                   setState(() => _settingsService.setMisspellingQuestion(val));
@@ -381,16 +434,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                'Review Mistake Penalty',
+                AppStrings.t('Review Mistake Penalty', 'Pénalité d\'erreur en révision'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Choose how WordDown adjusts a word\'s review schedule when you make a mistake on a review quiz.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+              Text(
+                AppStrings.t(
+                  'Choose how the app adjusts a word\'s review schedule when you make a mistake on a review quiz.',
+                  'Choisissez comment l\'application ajuste le calendrier de révision après une erreur.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               Card(
@@ -403,8 +459,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   children: [
                     RadioListTile<String>(
-                      title: const Text('Reset to Step 1 (1 day)', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                      subtitle: const Text('Recommended. Return to day 1 to re-learn the forgotten word immediately (traditional Leitner/Anki spaced repetition).', style: TextStyle(color: Colors.white70)),
+                      title: Text(AppStrings.t('Reset to Step 1 (1 day)', 'Revenir à l\'étape 1 (1 jour)'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                      subtitle: Text(
+                        AppStrings.t(
+                          'Recommended. Return to day 1 to re-learn the forgotten word immediately (traditional Leitner/Anki spaced repetition).',
+                          'Recommandé. Repartir au jour 1 pour réapprendre immédiatement le mot oublié (répétition espacée classique).',
+                        ),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
                       value: 'step1',
                       groupValue: _settingsService.reviewMistakePenalty,
                       activeColor: theme.primaryColor,
@@ -416,8 +478,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     Divider(color: Colors.white12, height: 1),
                     RadioListTile<String>(
-                      title: const Text('Demote 1 Step', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                      subtitle: const Text('Gentle penalty: decrease interval by one step (e.g. from 6 months to 3 months).', style: TextStyle(color: Colors.white70)),
+                      title: Text(AppStrings.t('Demote 1 Step', 'Reculer d\'1 étape'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                      subtitle: Text(
+                        AppStrings.t(
+                          'Gentle penalty: decrease interval by one step (e.g. from 6 months to 3 months).',
+                          'Pénalité douce : réduit l\'intervalle d\'un palier (ex. de 6 mois à 3 mois).',
+                        ),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
                       value: 'oneStep',
                       groupValue: _settingsService.reviewMistakePenalty,
                       activeColor: theme.primaryColor,
@@ -432,7 +500,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                'Text-to-Speech (TTS)',
+                AppStrings.t('Text-to-Speech (TTS)', 'Synthèse vocale (TTS)'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
@@ -440,8 +508,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Edge Neural voices power the primary word pronunciations and natural sentence readings. When both providers are enabled, sentence examples alternate naturally.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+                AppStrings.t(
+                  'Edge Neural voices power the primary word pronunciations and natural sentence readings. When both providers are enabled, sentence examples alternate naturally.',
+                  'Les voix neuronales Edge assurent la prononciation principale et la lecture naturelle des phrases. Si les deux fournisseurs sont activés, ils alternent naturellement.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               _buildToggle(
@@ -505,16 +576,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                'Word Translation',
+                AppStrings.t('Word Translation', 'Traduction des mots'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Show a concise native translation next to the word in the word view screen.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+              Text(
+                AppStrings.t(
+                  'Show a concise native translation next to the word in the word view screen.',
+                  'Affiche une traduction concise à côté du mot dans la fiche du mot.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               Card(
@@ -534,7 +608,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Native Language', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                            Text(AppStrings.t('Native Language', 'Langue maternelle'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
                             const SizedBox(height: 2),
                             Text(
                               _languages[_settingsService.translationLanguage] ?? 'Persian (فارسی)',
@@ -570,7 +644,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                'Background Music Behavior',
+                AppStrings.t('Background Music Behavior', 'Comportement audio en arrière-plan'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
@@ -578,8 +652,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose how WordDown interacts with other media players (Spotify, YouTube Music, Podcasts) when playing pronunciations.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+                AppStrings.t(
+                  'Choose how the app interacts with other media players (Spotify, YouTube Music, Podcasts) when playing pronunciations.',
+                  'Choisissez comment l\'application interagit avec les autres lecteurs audio pendant la prononciation.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               Card(
@@ -592,8 +669,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   children: [
                     RadioListTile<String>(
-                      title: const Text('Duck Music (Lower Volume)', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                      subtitle: const Text('Temporarily lowers background music volume while the word or sentence is pronounced, then restores it.', style: TextStyle(color: Colors.white70)),
+                      title: Text(AppStrings.t('Duck Music (Lower Volume)', 'Baisser le volume de la musique'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                      subtitle: Text(
+                        AppStrings.t(
+                          'Temporarily lowers background music volume while the word or sentence is pronounced, then restores it.',
+                          'Baisse temporairement la musique de fond pendant la prononciation, puis la rétablit.',
+                        ),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
                       value: 'duck',
                       groupValue: _settingsService.audioFocusMode,
                       activeColor: theme.primaryColor,
@@ -605,8 +688,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     Divider(color: Colors.white12, height: 1),
                     RadioListTile<String>(
-                      title: const Text('Pause & Resume Music', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                      subtitle: const Text('Temporarily pauses background music while pronunciation plays, and resumes it when done.', style: TextStyle(color: Colors.white70)),
+                      title: Text(AppStrings.t('Pause & Resume Music', 'Mettre en pause et reprendre'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                      subtitle: Text(
+                        AppStrings.t(
+                          'Temporarily pauses background music while pronunciation plays, and resumes it when done.',
+                          'Met en pause la musique pendant la prononciation, puis la reprend ensuite.',
+                        ),
+                        style: const TextStyle(color: Colors.white70),
+                      ),
                       value: 'pause',
                       groupValue: _settingsService.audioFocusMode,
                       activeColor: theme.primaryColor,
@@ -621,31 +710,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                'Storage & Cache',
+                AppStrings.t('Storage & Cache', 'Stockage et cache'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Inspect and manage offline cached definitions, pronunciations, and media illustrations.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+              Text(
+                AppStrings.t(
+                  'Inspect and manage offline cached definitions, pronunciations, and media illustrations.',
+                  'Inspectez et gérez les définitions, prononciations et illustrations en cache hors ligne.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               _buildCacheManagementCard(theme),
               const SizedBox(height: 32),
               Text(
-                'Cloud API & Diagnostics',
+                AppStrings.t('Cloud API & Diagnostics', 'API Cloud et diagnostics'),
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: theme.primaryColor,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Verify connection to your live GitHub Encrypted REST API.',
-                style: TextStyle(color: Colors.white60, fontSize: 13),
+              Text(
+                AppStrings.t(
+                  'Verify connection to your live GitHub Encrypted REST API.',
+                  'Vérifiez la connexion à votre API REST chiffrée sur GitHub.',
+                ),
+                style: const TextStyle(color: Colors.white60, fontSize: 13),
               ),
               const SizedBox(height: 16),
               Card(
@@ -667,8 +762,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       child: Icon(Icons.cloud_done, color: theme.primaryColor),
                     ),
-                    title: const Text('Test GitHub Cloud API', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
-                    subtitle: const Text('Sends a test ping to your encrypted API and tests AES decryption.', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                    title: Text(AppStrings.t('Test GitHub Cloud API', 'Tester l\'API Cloud GitHub'), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                    subtitle: Text(
+                      AppStrings.t(
+                        'Sends a test ping to your encrypted API and tests AES decryption.',
+                        'Envoie un test à votre API chiffrée et vérifie le déchiffrement AES.',
+                      ),
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
                     trailing: ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: theme.primaryColor,
@@ -718,7 +819,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         );
                       },
-                      child: const Text('Test Ping'),
+                      child: Text(AppStrings.t('Test Ping', 'Tester')),
                     ),
                   ),
                 ),
@@ -765,9 +866,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Total Cache Footprint',
-                        style: TextStyle(color: Colors.white60, fontSize: 12, fontWeight: FontWeight.w500),
+                      Text(
+                        AppStrings.t('Total Cache Footprint', 'Espace total du cache'),
+                        style: const TextStyle(color: Colors.white60, fontSize: 12, fontWeight: FontWeight.w500),
                       ),
                       const SizedBox(height: 2),
                       Row(
@@ -775,7 +876,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         textBaseline: TextBaseline.alphabetic,
                         children: [
                           Text(
-                            _loadingStats ? 'Calculating...' : (stats?.formattedTotalSize ?? '0 B'),
+                            _loadingStats ? AppStrings.t('Calculating...', 'Calcul...') : (stats?.formattedTotalSize ?? '0 B'),
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 22,
@@ -786,7 +887,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           if (!_loadingStats && stats != null) ...[
                             const SizedBox(width: 8),
                             Text(
-                              '($totalCount items)',
+                              AppStrings.t('($totalCount items)', '($totalCount éléments)'),
                               style: const TextStyle(color: Colors.white54, fontSize: 13),
                             ),
                           ],
@@ -803,7 +904,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2, color: theme.primaryColor),
                         )
                       : const Icon(Icons.refresh, color: Colors.white70),
-                  tooltip: 'Refresh Cache Metrics',
+                  tooltip: AppStrings.t('Refresh Cache Metrics', 'Actualiser le cache'),
                   onPressed: _loadingStats ? null : _refreshCacheStats,
                 ),
               ],
@@ -844,18 +945,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 spacing: 16,
                 runSpacing: 6,
                 children: [
-                  _buildLegendItem('Word Data', Colors.cyanAccent),
-                  _buildLegendItem('Pronunciations', const Color(0xFFA855F7)),
-                  _buildLegendItem('Illustrations & Media', Colors.amberAccent),
+                  _buildLegendItem(AppStrings.t('Word Data', 'Définitions'), Colors.cyanAccent),
+                  _buildLegendItem(AppStrings.t('Pronunciations', 'Prononciations'), const Color(0xFFA855F7)),
+                  _buildLegendItem(AppStrings.t('Illustrations & Media', 'Illustrations et médias'), Colors.amberAccent),
                 ],
               ),
             ] else ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: const Text(
-                  'No offline cache files stored on device.',
-                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                child: Text(
+                  AppStrings.t(
+                    'No offline cache files stored on device.',
+                    'Aucun fichier en cache hors ligne sur cet appareil.',
+                  ),
+                  style: const TextStyle(color: Colors.white38, fontSize: 12),
                 ),
               ),
             ],
@@ -866,8 +970,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildCategoryRow(
               icon: Icons.article_outlined,
               iconColor: Colors.cyanAccent,
-              title: 'Word Definitions (JSON)',
-              subtitle: '${stats?.wordDefinitions.count ?? 0} words • ${stats?.wordDefinitions.formattedSize ?? '0 B'}',
+              title: AppStrings.t('Word Definitions (JSON)', 'Définitions des mots (JSON)'),
+              subtitle: AppStrings.t(
+                '${stats?.wordDefinitions.count ?? 0} words • ${stats?.wordDefinitions.formattedSize ?? '0 B'}',
+                '${stats?.wordDefinitions.count ?? 0} mots • ${stats?.wordDefinitions.formattedSize ?? '0 B'}',
+              ),
               hasItems: (stats?.wordDefinitions.count ?? 0) > 0,
               onClear: _clearWordDefinitions,
             ),
@@ -878,8 +985,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildCategoryRow(
               icon: Icons.volume_up_outlined,
               iconColor: const Color(0xFFA855F7),
-              title: 'Pronunciation Audio (MP3)',
-              subtitle: '${stats?.pronunciations.count ?? 0} audio files • ${stats?.pronunciations.formattedSize ?? '0 B'}',
+              title: AppStrings.t('Pronunciation Audio (MP3)', 'Audio de prononciation (MP3)'),
+              subtitle: AppStrings.t(
+                '${stats?.pronunciations.count ?? 0} audio files • ${stats?.pronunciations.formattedSize ?? '0 B'}',
+                '${stats?.pronunciations.count ?? 0} fichiers audio • ${stats?.pronunciations.formattedSize ?? '0 B'}',
+              ),
               hasItems: (stats?.pronunciations.count ?? 0) > 0,
               onClear: _clearPronunciations,
             ),
@@ -890,8 +1000,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _buildCategoryRow(
               icon: Icons.image_outlined,
               iconColor: Colors.amberAccent,
-              title: 'Illustrations & Media',
-              subtitle: '${stats?.media.count ?? 0} media files • ${stats?.media.formattedSize ?? '0 B'}',
+              title: AppStrings.t('Illustrations & Media', 'Illustrations et médias'),
+              subtitle: AppStrings.t(
+                '${stats?.media.count ?? 0} media files • ${stats?.media.formattedSize ?? '0 B'}',
+                '${stats?.media.count ?? 0} fichiers média • ${stats?.media.formattedSize ?? '0 B'}',
+              ),
               hasItems: (stats?.media.count ?? 0) > 0,
               onClear: _clearMedia,
             ),
@@ -916,7 +1029,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   size: 20,
                 ),
                 label: Text(
-                  'Clear All Cache',
+                  AppStrings.t('Clear All Cache', 'Vider tout le cache'),
                   style: TextStyle(
                     color: totalCount > 0 ? Colors.redAccent : Colors.white24,
                     fontWeight: FontWeight.bold,
@@ -992,7 +1105,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             ),
             onPressed: hasItems ? onClear : null,
-            child: const Text('Clear', style: TextStyle(fontSize: 12)),
+            child: Text(AppStrings.t('Clear', 'Vider'), style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),

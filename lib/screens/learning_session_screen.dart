@@ -767,7 +767,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
             _currentDictWord!.id.toString(),
             _currentDictWord!.text,
           ),
-          tooltip: 'Listen to pronunciation',
+          tooltip: AppStrings.t('Listen to pronunciation', 'Écouter la prononciation'),
         ),
       ],
     );
@@ -775,7 +775,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
   Widget _buildMeaningQuestion() {
     return _buildQuestionContainer(
-      'What is the meaning of...',
+      AppStrings.t('What is the meaning of...', 'Que signifie...'),
       _currentDictWord!.text,
       false,
       customMainWidget: _buildWordWithAudioPrompt(),
@@ -793,7 +793,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
     final maskedQuote = quote.text.replaceAll(pattern, '_______');
 
     return _buildQuestionContainer(
-      'Complete the quote by $author:',
+      AppStrings.t('Complete the quote by $author:', 'Complétez la citation de $author :'),
       '"$maskedQuote"',
       true,
       customMainWidget: Column(
@@ -823,7 +823,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
   Widget _buildMisspellingQuestion() {
     return _buildQuestionContainer(
-      'Listen and select the correct spelling',
+      AppStrings.t('Listen and select the correct spelling', 'Écoutez et choisissez la bonne orthographe'),
       null,
       false,
       onTapPrompt: () =>
@@ -855,7 +855,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
     final maskedExample = example.replaceAll(pattern, '_______');
 
     return _buildQuestionContainer(
-      'Fill in the blank:',
+      AppStrings.t('Fill in the blank:', 'Complétez le mot manquant :'),
       '"$maskedExample"',
       true,
       customMainWidget: Text(
@@ -874,7 +874,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
   Widget _buildSynonymQuestion() {
     return _buildQuestionContainer(
-      'Which word is a synonym for...',
+      AppStrings.t('Which word is a synonym for...', 'Quel mot est un synonyme de...'),
       _currentDictWord!.text,
       false,
       customMainWidget: _buildWordWithAudioPrompt(),
@@ -918,7 +918,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
   Widget _buildAntonymQuestion() {
     return _buildQuestionContainer(
-      'Which word is an opposite (antonym) of...',
+      AppStrings.t('Which word is an opposite (antonym) of...', 'Quel mot est un antonyme de...'),
       _currentDictWord!.text,
       false,
       customMainWidget: _buildWordWithAudioPrompt(),
@@ -962,7 +962,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
   Widget _buildListeningQuestion() {
     return _buildQuestionContainer(
-      'Listen and select the meaning',
+      AppStrings.t('Listen and select the meaning', 'Écoutez et choisissez la définition'),
       null,
       false,
       onTapPrompt: () =>
@@ -994,7 +994,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
     final masked = comp.text.replaceAll(pattern, '_______');
 
     return _buildQuestionContainer(
-      'Fill in the blank for this comparison:',
+      AppStrings.t('Fill in the blank for this comparison:', 'Complétez cette comparaison :'),
       masked,
       false,
       customMainWidget: Container(
@@ -1062,7 +1062,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                         size: 20,
                       ),
                       onPressed: _shuffleQuestionType,
-                      tooltip: 'Change Question Type',
+                      tooltip: AppStrings.t('Change Question Type', 'Changer le type de question'),
                     ),
                   ),
                 ],
@@ -1320,7 +1320,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                   _currentDictWord!.id.toString(),
                   _currentDictWord!.text,
                 ),
-                tooltip: 'Listen to pronunciation',
+                tooltip: AppStrings.t('Listen to pronunciation', 'Écouter la prononciation'),
               ),
               IconButton(
                 icon: Icon(Icons.open_in_new, color: Colors.white70),
@@ -1336,11 +1336,11 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                     ),
                   );
                 },
-                tooltip: 'View Full Word Details',
+                tooltip: AppStrings.t('View Full Word Details', 'Voir la fiche complète'),
               ),
               PopupMenuButton<String>(
                 icon: Icon(Icons.more_vert, color: Colors.white70),
-                tooltip: 'Word Options',
+                tooltip: AppStrings.t('Word Options', 'Options du mot'),
                 onSelected: (value) async {
                   if (value == 'known') {
                     await ProgressService().markAsKnown(_currentDictWord!.id);
@@ -1521,7 +1521,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                     padding: EdgeInsets.zero,
                     constraints: BoxConstraints(),
                     onPressed: () => _playExampleAudio(example),
-                    tooltip: 'Listen to example',
+                    tooltip: AppStrings.t('Listen to example', 'Écouter l\'exemple'),
                   ),
                 ],
               ),
@@ -1554,7 +1554,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                         ),
                         child: IconButton(
                           icon: Icon(Icons.refresh, color: Colors.white),
-                          tooltip: 'Change Picture',
+                          tooltip: AppStrings.t('Change Picture', 'Changer d\'image'),
                           onPressed: () async {
                             int currentIdx = availableImages.indexOf(
                               displayImageUrl!,

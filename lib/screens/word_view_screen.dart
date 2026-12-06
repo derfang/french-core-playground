@@ -253,7 +253,7 @@ class _WordViewScreenState extends State<WordViewScreen>
           side: const BorderSide(color: Colors.white12),
         ),
         action: SnackBarAction(
-          label: 'Retry',
+          label: AppStrings.t('Retry', 'Réessayer'),
           textColor: Colors.cyanAccent,
           onPressed: () {
             setState(() {
@@ -724,7 +724,7 @@ class _WordViewScreenState extends State<WordViewScreen>
         await _playAudio(isQuebec: isQuebec, useGoogleTts: true);
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to play audio: ${e.toString()}')),
+          SnackBar(content: Text(AppStrings.t('Failed to play audio: ${e.toString()}', 'Échec de lecture audio : ${e.toString()}'))),
         );
       }
     }
@@ -843,7 +843,7 @@ class _WordViewScreenState extends State<WordViewScreen>
             elevation: 0,
             leading: IconButton(
               icon: const Icon(Icons.arrow_back, color: Colors.white),
-              tooltip: 'Back',
+              tooltip: AppStrings.t('Back', 'Retour'),
               onPressed: () => Navigator.maybePop(context),
             ),
             title: _buildAppBarTitle(),
@@ -935,7 +935,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                         OutlinedButton.icon(
                           onPressed: () => Navigator.maybePop(context),
                           icon: const Icon(Icons.arrow_back, size: 18),
-                          label: const Text('Go Back'),
+                          label: Text(AppStrings.t('Go Back', 'Retour')),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: Colors.white70,
                             side: const BorderSide(color: Colors.white24),
@@ -959,7 +959,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                             _fetchTranslation();
                           },
                           icon: const Icon(Icons.refresh, size: 18),
-                          label: const Text('Retry'),
+                          label: Text(AppStrings.t('Retry', 'Réessayer')),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: theme.colorScheme.primary,
                             foregroundColor: Colors.white,
@@ -1309,7 +1309,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                                   children: [
                                     IconButton(
                                       icon: Icon(Icons.view_list),
-                                      tooltip: 'List view',
+                                      tooltip: AppStrings.t('List view', 'Vue liste'),
                                       visualDensity: VisualDensity.compact,
                                       color: _cardLayout == WordCardLayout.list
                                           ? theme.colorScheme.primary
@@ -1319,7 +1319,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                                     ),
                                     IconButton(
                                       icon: Icon(Icons.grid_view),
-                                      tooltip: 'Grid view',
+                                      tooltip: AppStrings.t('Grid view', 'Vue grille'),
                                       visualDensity: VisualDensity.compact,
                                       color: _cardLayout == WordCardLayout.grid
                                           ? theme.colorScheme.primary
@@ -1329,7 +1329,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                                     ),
                                     IconButton(
                                       icon: Icon(Icons.view_carousel),
-                                      tooltip: 'Slide view',
+                                      tooltip: AppStrings.t('Slide view', 'Vue diaporama'),
                                       visualDensity: VisualDensity.compact,
                                       color: _cardLayout == WordCardLayout.slide
                                           ? theme.colorScheme.primary
@@ -2263,7 +2263,7 @@ class _WordViewScreenState extends State<WordViewScreen>
           children: [
             IconButton(
               icon: const Icon(Icons.view_agenda_outlined),
-              tooltip: 'Grouped',
+              tooltip: AppStrings.t('Grouped', 'Groupé'),
               visualDensity: VisualDensity.compact,
               color: !_isShuffledContent
                   ? theme.colorScheme.primary
@@ -2272,7 +2272,7 @@ class _WordViewScreenState extends State<WordViewScreen>
             ),
             IconButton(
               icon: const Icon(Icons.shuffle_rounded),
-              tooltip: _isShuffledContent ? 'Re-shuffle' : 'Shuffled',
+              tooltip: _isShuffledContent ? AppStrings.t('Re-shuffle', 'Remélanger') : AppStrings.t('Shuffled', 'Mélangé'),
               visualDensity: VisualDensity.compact,
               color: _isShuffledContent
                   ? theme.colorScheme.primary
@@ -2996,7 +2996,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                       itemBuilder: (context) => [
                         PopupMenuItem(
                           value: 'learn',
-                          child: Text('Move to should learn'),
+                          child: Text(AppStrings.t('Move to should learn', 'Déplacer vers À apprendre')),
                         ),
                       ],
                       icon: Icon(Icons.keyboard_arrow_down, color: Colors.cyan),
@@ -3074,7 +3074,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                       itemBuilder: (context) => [
                         PopupMenuItem(
                           value: 'known',
-                          child: Text('Mark as Known'),
+                          child: Text(AppStrings.t('Mark as Known', 'Marquer comme connu')),
                         ),
                       ],
                       icon: Icon(
@@ -3221,11 +3221,11 @@ class _WordViewScreenState extends State<WordViewScreen>
                             itemBuilder: (context) => [
                               PopupMenuItem(
                                 value: 'known',
-                                child: Text('Mark as Known'),
+                                child: Text(AppStrings.t('Mark as Known', 'Marquer comme connu')),
                               ),
                               PopupMenuItem(
                                 value: 'learn',
-                                child: Text('Move to should learn'),
+                                child: Text(AppStrings.t('Move to should learn', 'Déplacer vers À apprendre')),
                               ),
                             ],
                             child: Padding(
@@ -3386,7 +3386,7 @@ class _SelectableImageState extends State<SelectableImage> {
                 child: Center(
                   child: ElevatedButton.icon(
                     icon: Icon(Icons.star),
-                    label: Text('Set as Preferred'),
+                    label: Text(AppStrings.t('Set as Preferred', 'Définir par défaut')),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.amber,
                       foregroundColor: Colors.black,
@@ -3674,7 +3674,7 @@ class _SlidingCardsViewState extends State<SlidingCardsView> {
                     ),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    tooltip: 'Previous',
+                    tooltip: AppStrings.t('Previous', 'Précédent'),
                     onPressed: () {
                       _pageController.previousPage(
                         duration: const Duration(milliseconds: 300),
@@ -3722,7 +3722,7 @@ class _SlidingCardsViewState extends State<SlidingCardsView> {
                     ),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    tooltip: 'Next',
+                    tooltip: AppStrings.t('Next', 'Suivant'),
                     onPressed: () {
                       _pageController.nextPage(
                         duration: const Duration(milliseconds: 300),

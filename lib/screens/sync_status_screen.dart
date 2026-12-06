@@ -71,7 +71,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
             actions: [
               IconButton(
                 icon: Icon(Icons.refresh),
-                tooltip: 'Pull from Cloud',
+                tooltip: AppStrings.t('Pull from Cloud', 'Importer du Cloud'),
                 onPressed: _sync.isSyncing.value
                     ? null
                     : () async {
@@ -110,7 +110,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              user?.email ?? 'Not Logged In',
+                              user?.email ?? AppStrings.t('Not Logged In', 'Non connecté'),
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
@@ -147,7 +147,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Local Device Database',
+                    AppStrings.t('Local Device Database', 'Base locale de l\'appareil'),
                     style: TextStyle(
                       color: Colors.white70,
                       fontWeight: FontWeight.bold,
@@ -158,22 +158,22 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
                       _buildStatColumn(
-                        'Known',
+                        AppStrings.t('Known', 'Connus'),
                         '${_progress.knownWordIds.length}',
                         Colors.greenAccent,
                       ),
                       _buildStatColumn(
-                        'In Progress',
+                        AppStrings.t('In Progress', 'En cours'),
                         '${_progress.allProgress.length}',
                         Colors.blueAccent,
                       ),
                       _buildStatColumn(
-                        'To Learn',
+                        AppStrings.t('To Learn', 'À apprendre'),
                         '${_progress.queuedWordsToLearn.length}',
                         Colors.orangeAccent,
                       ),
                       _buildStatColumn(
-                        'Pending',
+                        AppStrings.t('Pending', 'En attente'),
                         '${_progress.pendingSyncWordIds.length}',
                         _progress.pendingSyncWordIds.isNotEmpty
                             ? Colors.amberAccent
@@ -204,7 +204,10 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                   SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      '${_progress.pendingSyncWordIds.length} offline progress changes pending sync.',
+                      AppStrings.t(
+                        '${_progress.pendingSyncWordIds.length} offline progress changes pending sync.',
+                        '${_progress.pendingSyncWordIds.length} modifications hors ligne en attente de synchro.',
+                      ),
                       style: TextStyle(color: Colors.amberAccent, fontSize: 13),
                     ),
                   ),
@@ -216,7 +219,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                             if (mounted) setState(() {});
                           },
                     child: Text(
-                      'Sync Now',
+                      AppStrings.t('Sync Now', 'Synchroniser'),
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Colors.amberAccent,
@@ -244,7 +247,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
-                        'Sync Status',
+                        AppStrings.t('Sync Status', 'État de la synchronisation'),
                         style: TextStyle(
                           color: Colors.white70,
                           fontWeight: FontWeight.bold,
@@ -278,7 +281,10 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                   ),
                   SizedBox(height: 8),
                   Text(
-                    'Last Synced: ${_sync.lastSynced.value != null ? _sync.lastSynced.value!.toLocal().toString().substring(0, 19) : "Never"}',
+                    AppStrings.t(
+                      'Last Synced: ${_sync.lastSynced.value != null ? _sync.lastSynced.value!.toLocal().toString().substring(0, 19) : "Never"}',
+                      'Dernière synchro : ${_sync.lastSynced.value != null ? _sync.lastSynced.value!.toLocal().toString().substring(0, 19) : "Jamais"}',
+                    ),
                     style: TextStyle(fontSize: 13, color: Colors.white54),
                   ),
                   if (_sync.lastError.value != null) ...[
@@ -331,7 +337,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                           if (mounted) setState(() {});
                         },
                   icon: Icon(Icons.cloud_download),
-                  label: Text('Pull Cloud Data'),
+                  label: Text(AppStrings.t('Pull Cloud Data', 'Importer du Cloud')),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: theme.colorScheme.primary,
                     padding: EdgeInsets.symmetric(vertical: 14),
@@ -351,7 +357,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                           if (mounted) setState(() {});
                         },
                   icon: Icon(Icons.cloud_upload),
-                  label: Text('Push to Cloud'),
+                  label: Text(AppStrings.t('Push to Cloud', 'Envoyer vers le Cloud')),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.white.withValues(alpha: 0.1),
                     padding: EdgeInsets.symmetric(vertical: 14),
@@ -373,8 +379,14 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                   SnackBar(
                     content: Text(
                       count > 0
-                          ? 'Successfully imported $count database files & synced to cloud!'
-                          : 'No backup files found to import.',
+                          ? AppStrings.t(
+                              'Successfully imported $count database files & synced to cloud!',
+                              '$count fichiers importés et synchronisés avec le Cloud !',
+                            )
+                          : AppStrings.t(
+                              'No backup files found to import.',
+                              'Aucun fichier de sauvegarde trouvé à importer.',
+                            ),
                     ),
                   ),
                 );
@@ -382,7 +394,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
             },
             icon: Icon(Icons.file_download, color: Colors.greenAccent),
             label: Text(
-              'Import Local Backup & Push to Cloud',
+              AppStrings.t('Import Local Backup & Push to Cloud', 'Importer une sauvegarde locale'),
               style: TextStyle(color: Colors.greenAccent),
             ),
             style: OutlinedButton.styleFrom(
@@ -402,7 +414,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Diagnostic Logs',
+                AppStrings.t('Diagnostic Logs', 'Journaux de diagnostic'),
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.white70,
@@ -413,11 +425,11 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
                   final logText = _sync.logs.join('\\n');
                   Clipboard.setData(ClipboardData(text: logText));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Logs copied to clipboard')),
+                    SnackBar(content: Text(AppStrings.t('Logs copied to clipboard', 'Journaux copiés dans le presse-papiers'))),
                   );
                 },
                 icon: Icon(Icons.copy, size: 16),
-                label: Text('Copy Logs', style: TextStyle(fontSize: 12)),
+                label: Text(AppStrings.t('Copy Logs', 'Copier'), style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
@@ -433,7 +445,7 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
             child: _sync.logs.isEmpty
                 ? Center(
                     child: Text(
-                      'No log entries yet',
+                      AppStrings.t('No log entries yet', 'Aucune entrée de journal'),
                       style: TextStyle(color: Colors.white38),
                     ),
                   )
