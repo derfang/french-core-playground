@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/word.dart';
@@ -52,7 +53,17 @@ class PreparedReviewQuestion {
     this.exampleText,
   });
 
-  QuestionTypeVariant get currentVariant => variants[currentVariantIndex];
+  QuestionTypeVariant get currentVariant {
+    if (variants.isEmpty) {
+      return QuestionTypeVariant(
+        type: 'meaning',
+        options: [ReviewOption(word.id, word.meaning.isNotEmpty ? word.meaning : word.text, true)],
+        questionData: null,
+      );
+    }
+    final safeIdx = currentVariantIndex.clamp(0, variants.length - 1);
+    return variants[safeIdx];
+  }
 }
 
 class ReviewQuestionService {
@@ -124,12 +135,12 @@ class ReviewQuestionService {
   Future<PreparedReviewQuestion?> getOrPrepareQuestion(
     int index, {
     BuildContext? context,
-  }) {
-    if (index >= _currentSessionQueue.length) return Future.value(null);
+  }) async {
+    if (index < 0 || index >= _currentSessionQueue.length) return null;
     if (_completedQuestions.containsKey(index)) {
-      return Future.value(_completedQuestions[index]);
+      return _completedQuestions[index];
     }
-    return _preparedQuestions.putIfAbsent(
+    final future = _preparedQuestions.putIfAbsent(
       index,
       () => _buildPreparedQuestion(
         index,
@@ -137,19 +148,39 @@ class ReviewQuestionService {
         context: context,
       ),
     );
+    try {
+      final result = await future;
+      if (result == null) {
+        _preparedQuestions.remove(index);
+      }
+      return result;
+    } catch (_) {
+      _preparedQuestions.remove(index);
+      return null;
+    }
   }
 
   Future<PreparedReviewQuestion?> getOrPrepareQuestionForWord(
     int wordId, {
     BuildContext? context,
-  }) {
+  }) async {
     if (_completedQuestionsByWord.containsKey(wordId)) {
-      return Future.value(_completedQuestionsByWord[wordId]);
+      return _completedQuestionsByWord[wordId];
     }
-    return _preparedQuestionsByWord.putIfAbsent(
+    final future = _preparedQuestionsByWord.putIfAbsent(
       wordId,
       () => _buildPreparedQuestion(null, wordId, context: context),
     );
+    try {
+      final result = await future;
+      if (result == null) {
+        _preparedQuestionsByWord.remove(wordId);
+      }
+      return result;
+    } catch (_) {
+      _preparedQuestionsByWord.remove(wordId);
+      return null;
+    }
   }
 
   void deleteExampleAudio(int index) {
@@ -251,171 +282,234 @@ class ReviewQuestionService {
     return maskedAny ? buf.toString() : sentence;
   }
 
+  /// Builds a local fallback [WordData] from [DictWord] so words remain
+  /// reviewable even when offline or when remote word JSONs lack rich senses.
+  static WordData buildFallbackWordData(DictWord word) {
+    final def = word.meaning.trim().isNotEmpty ? word.meaning.trim() : word.text;
+    return WordData(
+      wordId: word.id,
+      word: word.text,
+      badge: word.badge,
+      ipa: word.ipa,
+      senses: [
+        WordSense(
+          id: 'fallback_${word.id}',
+          de: def,
+          ex: '',
+          ty: word.badge,
+        ),
+      ],
+      quotes: const [],
+      videos: const [],
+      audioSentences: const [],
+      comparisons: const [],
+      usage: '',
+      wisdom: const [],
+      facts: const [],
+      collocations: const [],
+      misspellings: '',
+      phrases: const [],
+      compounds: const [],
+    );
+  }
+
   Future<PreparedReviewQuestion?> _buildPreparedQuestion(
     int? index,
     int wordId, {
     BuildContext? context,
   }) async {
-    final word = DatabaseService.getWordById(wordId);
-    if (word == null) return null;
-
-    WordData? wordData;
     try {
-      final raw = await WordApiService.fetchWordData(
-        word.id.toString(),
-        wordText: word.text,
-        isPrefetch: true,
-      );
-      if (raw.isNotEmpty) {
-        wordData = WordData.fromJson(word.id, raw);
-      }
-    } catch (_) {}
+      final word = DatabaseService.getWordById(wordId);
+      if (word == null || word.text.trim().isEmpty) return null;
 
-    if (wordData == null || wordData.senses.isEmpty) {
+      WordData? wordData;
+      try {
+        final raw = await WordApiService.fetchWordData(
+          word.id.toString(),
+          wordText: word.text,
+          isPrefetch: true,
+        );
+        if (raw.isNotEmpty) {
+          wordData = WordData.fromJson(word.id, raw);
+        }
+      } catch (e) {
+        debugPrint('WordData fetch/parse fallback for word $wordId: $e');
+      }
+
+      if (wordData == null || wordData.senses.isEmpty) {
+        if (word.meaning.trim().isEmpty && word.text.trim().isEmpty) {
+          return null;
+        }
+        wordData = buildFallbackWordData(word);
+      }
+
+      String? displayImageUrl;
+      final uniqueImages = wordData.allImageUrls;
+      if (uniqueImages.isNotEmpty) {
+        final preferredUrl = ProgressService().getPreferredImage(word.id);
+        displayImageUrl =
+            (preferredUrl != null && uniqueImages.contains(preferredUrl))
+                ? preferredUrl
+                : uniqueImages.first;
+        try {
+          final cached = await MediaCacheService.ensureMediaCached(
+            word.id,
+            displayImageUrl,
+          );
+          final provider = (cached != null && cached.existsSync())
+              ? FileImage(cached) as ImageProvider
+              : NetworkImage(displayImageUrl);
+          if (context != null && context.mounted) {
+            await precacheImage(provider, context).catchError((_) {});
+          }
+        } catch (_) {}
+      }
+
+      String? wordAudioPath;
+      try {
+        wordAudioPath = await WordApiService.getAudioPath(
+          word.id.toString(),
+          wordText: word.text,
+          isQuebec: SettingsService().preferQuebecAccent,
+          useGoogleTts: false,
+        );
+      } catch (_) {}
+
+      String? exampleText;
+      AudioSentence? nativeSentence;
+      if (wordData.audioSentences.isNotEmpty) {
+        final list = wordData.audioSentences.toList()..shuffle();
+        nativeSentence = list.first;
+        exampleText = nativeSentence.text;
+      } else {
+        final sensesWithEx =
+            wordData.senses.where((s) => s.ex.trim().isNotEmpty).toList();
+        if (sensesWithEx.isNotEmpty) {
+          sensesWithEx.shuffle();
+          exampleText = sensesWithEx.first.ex.trim();
+        }
+      }
+
+      final hasMeaning = word.meaning.trim().isNotEmpty ||
+          wordData.senses.any((s) => s.de.trim().isNotEmpty);
+      final settings = SettingsService();
+      final List<String> types = [];
+      if (settings.enableMeaningQuestion && hasMeaning) types.add('meaning');
+      if (settings.enableQuoteQuestion && wordData.quotes.isNotEmpty) {
+        types.add('quote');
+      }
+      if (settings.enableSynonymQuestion &&
+          wordData.senses.any((s) => s.sy.trim().isNotEmpty)) {
+        types.add('synonym');
+      }
+      if (settings.enableAntonymQuestion &&
+          wordData.senses.any((s) => s.op.trim().isNotEmpty)) {
+        types.add('antonym');
+      }
+      if (settings.enableExampleQuestion &&
+          (wordData.audioSentences.isNotEmpty ||
+              wordData.senses.any((s) => s.ex.trim().isNotEmpty))) {
+        types.add('example');
+      }
+      if (settings.enableMisspellingQuestion) {
+        types.add('misspelling');
+      }
+      if (settings.enableSpellingQuestion && hasMeaning) {
+        types.add('listening');
+        types.add('spelling');
+      }
+      if (settings.enableCompareQuestion && wordData.comparisons.isNotEmpty) {
+        types.add('compare');
+      }
+
+      if (types.isEmpty) types.add(hasMeaning ? 'meaning' : 'misspelling');
+      types.shuffle();
+
+      final List<QuestionTypeVariant> variants = [];
+      for (final type in types) {
+        try {
+          final v = await _generateVariant(type, word, wordData);
+          if (v != null && v.options.isNotEmpty) {
+            variants.add(v);
+          }
+        } catch (e) {
+          debugPrint('Variant $type skipped for word $wordId: $e');
+        }
+      }
+      if (variants.isEmpty) {
+        try {
+          final fallbackType = hasMeaning ? 'meaning' : 'misspelling';
+          final fallback = await _generateVariant(fallbackType, word, wordData);
+          if (fallback != null && fallback.options.isNotEmpty) {
+            variants.add(fallback);
+          }
+        } catch (_) {}
+      }
+      if (variants.isEmpty) {
+        final fallbackMean = word.meaning.trim().isNotEmpty
+            ? word.meaning.trim()
+            : wordData.senses.first.de;
+        variants.add(
+          QuestionTypeVariant(
+            type: 'meaning',
+            options: [
+              ReviewOption(word.id, fallbackMean.isNotEmpty ? fallbackMean : word.text, true),
+              ...getRelevantDistractors(3, excludeId: word.id)
+                  .where((d) => d.meaning.trim().isNotEmpty)
+                  .map((d) => ReviewOption(d.id, d.meaning, false)),
+            ]..shuffle(),
+            questionData: null,
+          ),
+        );
+      }
+
+      final prepared = PreparedReviewQuestion(
+        word: word,
+        wordData: wordData,
+        variants: variants,
+        currentVariantIndex: 0,
+        displayImageUrl: displayImageUrl,
+        wordAudioPath: wordAudioPath,
+        exampleAudioPath: null,
+        exampleText: exampleText,
+      );
+
+      if (nativeSentence != null) {
+        prepared.exampleAudioFuture = () async {
+          try {
+            final path = await WordApiService.getNativeSentenceAudioPath(
+              word.id,
+              nativeSentence!.audioUrl,
+            );
+            prepared.exampleAudioPath = path;
+            return path;
+          } catch (_) {
+            return null;
+          }
+        }();
+      } else if (exampleText != null && exampleText.isNotEmpty) {
+        final sentenceText = 'Par exemple, $exampleText';
+        prepared.exampleAudioFuture = () async {
+          try {
+            final path = await WordApiService.getSentenceAudioPath(
+              sentenceText,
+              isQuebec: SettingsService().preferQuebecAccent,
+            );
+            prepared.exampleAudioPath = path;
+            return path;
+          } catch (_) {
+            return null;
+          }
+        }();
+      }
+
+      if (index != null) _completedQuestions[index] = prepared;
+      _completedQuestionsByWord[wordId] = prepared;
+      return prepared;
+    } catch (e) {
+      debugPrint('Failed building review question for word $wordId: $e');
       return null;
     }
-
-    String? displayImageUrl;
-    final availableImages = <String>[];
-    if (wordData.imageUrl != null && wordData.imageUrl!.isNotEmpty) {
-      availableImages.add(wordData.imageUrl!);
-    }
-    for (final sense in wordData.senses) {
-      if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty) {
-        availableImages.add(sense.imageUrl!);
-      }
-    }
-    final uniqueImages = availableImages.toSet().toList();
-    if (uniqueImages.isNotEmpty) {
-      final preferredUrl = ProgressService().getPreferredImage(word.id);
-      displayImageUrl =
-          (preferredUrl != null && uniqueImages.contains(preferredUrl))
-              ? preferredUrl
-              : uniqueImages.first;
-      try {
-        final cached =
-            await MediaCacheService.ensureMediaCached(word.id, displayImageUrl);
-        final provider = (cached != null && cached.existsSync())
-            ? FileImage(cached) as ImageProvider
-            : NetworkImage(displayImageUrl);
-        if (context != null && context.mounted) {
-          await precacheImage(provider, context).catchError((_) {});
-        }
-      } catch (_) {}
-    }
-
-    String? wordAudioPath;
-    try {
-      wordAudioPath = await WordApiService.getAudioPath(
-        word.id.toString(),
-        wordText: word.text,
-        isQuebec: SettingsService().preferQuebecAccent,
-        useGoogleTts: false,
-      );
-    } catch (_) {}
-
-    String? exampleText;
-    AudioSentence? nativeSentence;
-    if (wordData.audioSentences.isNotEmpty) {
-      final list = wordData.audioSentences.toList()..shuffle();
-      nativeSentence = list.first;
-      exampleText = nativeSentence.text;
-    } else {
-      final sensesWithEx =
-          wordData.senses.where((s) => s.ex.trim().isNotEmpty).toList();
-      if (sensesWithEx.isNotEmpty) {
-        sensesWithEx.shuffle();
-        exampleText = sensesWithEx.first.ex.trim();
-      }
-    }
-
-    final settings = SettingsService();
-    final List<String> types = [];
-    if (settings.enableMeaningQuestion) types.add('meaning');
-    if (settings.enableQuoteQuestion && wordData.quotes.isNotEmpty) {
-      types.add('quote');
-    }
-    if (settings.enableSynonymQuestion &&
-        wordData.senses.any((s) => s.sy.isNotEmpty)) {
-      types.add('synonym');
-    }
-    if (settings.enableAntonymQuestion &&
-        wordData.senses.any((s) => s.op.isNotEmpty)) {
-      types.add('antonym');
-    }
-    if (settings.enableExampleQuestion &&
-        (wordData.audioSentences.isNotEmpty ||
-            wordData.senses.any((s) => s.ex.isNotEmpty))) {
-      types.add('example');
-    }
-    if (settings.enableMisspellingQuestion) {
-      types.add('misspelling');
-    }
-    if (settings.enableSpellingQuestion) {
-      types.add('listening');
-      types.add('spelling');
-    }
-    if (settings.enableCompareQuestion && wordData.comparisons.isNotEmpty) {
-      types.add('compare');
-    }
-
-    if (types.isEmpty) types.add('meaning');
-    types.shuffle();
-
-    final List<QuestionTypeVariant> variants = [];
-    for (final type in types) {
-      final v = await _generateVariant(type, word, wordData);
-      if (v != null) variants.add(v);
-    }
-    if (variants.isEmpty) {
-      final fallback = await _generateVariant('meaning', word, wordData);
-      if (fallback != null) variants.add(fallback);
-    }
-    if (variants.isEmpty) return null;
-
-    final prepared = PreparedReviewQuestion(
-      word: word,
-      wordData: wordData,
-      variants: variants,
-      currentVariantIndex: 0,
-      displayImageUrl: displayImageUrl,
-      wordAudioPath: wordAudioPath,
-      exampleAudioPath: null,
-      exampleText: exampleText,
-    );
-
-    if (nativeSentence != null) {
-      prepared.exampleAudioFuture = () async {
-        try {
-          final path = await WordApiService.getNativeSentenceAudioPath(
-            word.id,
-            nativeSentence!.audioUrl,
-          );
-          prepared.exampleAudioPath = path;
-          return path;
-        } catch (_) {
-          return null;
-        }
-      }();
-    } else if (exampleText != null && exampleText.isNotEmpty) {
-      final sentenceText = 'Par exemple, $exampleText';
-      prepared.exampleAudioFuture = () async {
-        try {
-          final path = await WordApiService.getSentenceAudioPath(
-            sentenceText,
-            isQuebec: SettingsService().preferQuebecAccent,
-          );
-          prepared.exampleAudioPath = path;
-          return path;
-        } catch (_) {
-          return null;
-        }
-      }();
-    }
-
-    if (index != null) _completedQuestions[index] = prepared;
-    _completedQuestionsByWord[wordId] = prepared;
-    return prepared;
   }
 
   Future<QuestionTypeVariant?> _generateVariant(
@@ -428,36 +522,67 @@ class ReviewQuestionService {
     final distractors = getRelevantDistractors(3, excludeId: word.id);
 
     if (type == 'meaning' || type == 'listening') {
-      options.add(ReviewOption(word.id, word.meaning, true));
+      final targetMeaning = word.meaning.trim().isNotEmpty
+          ? word.meaning.trim()
+          : (data.senses.isNotEmpty ? data.senses.first.de.trim() : word.text);
+      if (targetMeaning.isEmpty) return null;
+      options.add(ReviewOption(word.id, targetMeaning, true));
       for (final d in distractors) {
-        options.add(ReviewOption(d.id, d.meaning, false));
+        if (d.meaning.trim().isNotEmpty) {
+          options.add(ReviewOption(d.id, d.meaning, false));
+        }
+      }
+      if (options.length < 2) {
+        for (final rw in DatabaseService.getRandomWords(6, excludeId: word.id)) {
+          if (rw.meaning.trim().isNotEmpty &&
+              !options.any((o) => o.id == rw.id)) {
+            options.add(ReviewOption(rw.id, rw.meaning, false));
+            if (options.length >= 4) break;
+          }
+        }
       }
     } else if (type == 'spelling') {
-      questionData = word.meaning;
+      final targetMeaning = word.meaning.trim().isNotEmpty
+          ? word.meaning.trim()
+          : (data.senses.isNotEmpty ? data.senses.first.de.trim() : word.text);
+      questionData = targetMeaning;
       options.add(ReviewOption(word.id, word.text, true));
     } else if (type == 'quote' || type == 'example') {
       if (type == 'quote') {
         if (data.quotes.isEmpty) return null;
-        questionData = (data.quotes.toList()..shuffle()).first;
+        final validQuotes =
+            data.quotes.where((q) => q.text.trim().isNotEmpty).toList();
+        if (validQuotes.isEmpty) return null;
+        validQuotes.shuffle();
+        questionData = validQuotes.first;
       } else {
         if (data.audioSentences.isNotEmpty) {
-          questionData = (data.audioSentences.toList()..shuffle()).first.text;
-        } else {
+          final validAudio = data.audioSentences
+              .where((a) => a.text.trim().isNotEmpty)
+              .toList();
+          if (validAudio.isNotEmpty) {
+            validAudio.shuffle();
+            questionData = validAudio.first.text.trim();
+          }
+        }
+        if (questionData == null) {
           final sensesWithEx =
-              data.senses.where((s) => s.ex.isNotEmpty).toList();
+              data.senses.where((s) => s.ex.trim().isNotEmpty).toList();
           if (sensesWithEx.isEmpty) return null;
           sensesWithEx.shuffle();
-          questionData = sensesWithEx.first.ex;
+          questionData = sensesWithEx.first.ex.trim();
         }
       }
       options.add(ReviewOption(word.id, word.text, true));
       for (final d in distractors) {
-        options.add(ReviewOption(d.id, d.text, false));
+        if (d.text.trim().isNotEmpty) {
+          options.add(ReviewOption(d.id, d.text, false));
+        }
       }
     } else if (type == 'synonym' || type == 'antonym') {
       final isSynonym = type == 'synonym';
       final validSenses = data.senses
-          .where((s) => isSynonym ? s.sy.isNotEmpty : s.op.isNotEmpty)
+          .where((s) => isSynonym ? s.sy.trim().isNotEmpty : s.op.trim().isNotEmpty)
           .toList();
       if (validSenses.isEmpty) return null;
       final sense = validSenses.first;
@@ -487,7 +612,7 @@ class ReviewQuestionService {
             if (raw.isNotEmpty) {
               final wd = WordData.fromJson(d.id, raw);
               final ds = wd.senses.firstWhere(
-                (s) => isSynonym ? s.sy.isNotEmpty : s.op.isNotEmpty,
+                (s) => isSynonym ? s.sy.trim().isNotEmpty : s.op.trim().isNotEmpty,
                 orElse: () => WordSense(id: '', de: '', ex: '', ty: ''),
               );
               final dRaw = isSynonym ? ds.sy : ds.op;
@@ -512,13 +637,15 @@ class ReviewQuestionService {
         }),
       );
 
-      while (distractorTexts.length < 3) {
+      int fallbackAttempts = 0;
+      while (distractorTexts.length < 3 && fallbackAttempts < 15) {
+        fallbackAttempts++;
         final fakes = DatabaseService.getRandomWords(6, excludeId: word.id)
             .map((w) => w.text.trim())
             .where((w) => w.isNotEmpty && w.toLowerCase() != word.text.toLowerCase())
             .take(3)
             .toList();
-        if (fakes.length == 3) {
+        if (fakes.isNotEmpty) {
           final text = fakes.join(', ');
           if (!distractorTexts.contains(text) && text != correctText) {
             distractorTexts.add(text);
@@ -526,9 +653,15 @@ class ReviewQuestionService {
         }
       }
 
-      for (int i = 0; i < 3; i++) {
-        options.add(ReviewOption(distractors[i].id, distractorTexts[i], false));
+      if (distractorTexts.isEmpty) return null;
+      final usableCount = distractors.isNotEmpty
+          ? math.min(distractorTexts.length, math.max(distractors.length, 1))
+          : distractorTexts.length;
+      for (int i = 0; i < usableCount && i < 3; i++) {
+        final optId = i < distractors.length ? distractors[i].id : -(i + 2);
+        options.add(ReviewOption(optId, distractorTexts[i], false));
       }
+      if (options.length < 2) return null;
     } else if (type == 'compare') {
       if (data.comparisons.isEmpty) return null;
       final comp = (data.comparisons.toList()..shuffle()).first;

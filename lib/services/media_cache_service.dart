@@ -190,16 +190,7 @@ class MediaCacheService {
 
   static Future<void> cacheWordMedia(int wordId, WordData data) async {
     try {
-      final Set<String> urlsToCache = {};
-
-      if (data.imageUrl != null && data.imageUrl!.isNotEmpty) {
-        urlsToCache.add(data.imageUrl!);
-      }
-      for (final sense in data.senses) {
-        if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty) {
-          urlsToCache.add(sense.imageUrl!);
-        }
-      }
+      final Set<String> urlsToCache = {...data.allImageUrls};
       for (final quote in data.quotes) {
         if (quote.imageUrl != null && quote.imageUrl!.isNotEmpty) {
           urlsToCache.add(quote.imageUrl!);

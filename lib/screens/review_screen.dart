@@ -388,24 +388,27 @@ class _ReviewScreenState extends State<ReviewScreen> {
     await _progressService.recordReview(_currentDictWord!.id, isCorrect);
 
     // Ensure rich data with illustrations is available for the overlay
-    if (_currentWordData == null ||
-        !_currentWordData!.senses.any(
-          (s) => s.imageUrl != null && s.imageUrl!.isNotEmpty,
-        )) {
+    final targetWord = _currentDictWord!;
+    if (_currentWordData == null || _currentWordData!.allImageUrls.isEmpty) {
       WordApiService.fetchWordData(
-            _currentDictWord!.id.toString(),
-            wordText: _currentDictWord!.text,
+            targetWord.id.toString(),
+            wordText: targetWord.text,
             isPrefetch: true,
           )
           .then((json) {
-            if (mounted && json.isNotEmpty) {
-              setState(() {
-                _currentWordData = WordData.fromJson(
-                  _currentDictWord!.id,
-                  json,
-                );
-              });
+            if (!mounted ||
+                json.isEmpty ||
+                _currentDictWord?.id != targetWord.id) {
+              return;
             }
+            try {
+              final refreshed = WordData.fromJson(targetWord.id, json);
+              if (mounted && _currentDictWord?.id == targetWord.id) {
+                setState(() {
+                  _currentWordData = refreshed;
+                });
+              }
+            } catch (_) {}
           })
           .catchError((_) {});
     }
@@ -426,58 +429,54 @@ class _ReviewScreenState extends State<ReviewScreen> {
     _stopAllAudio();
     _reviewService.deleteExampleAudio(_currentIndex);
 
-    final nextIndex = _currentIndex + 1;
-    if (nextIndex >= _dueWords.length) {
-      setState(() {
-        _currentIndex = nextIndex;
-        _isTransitioning = false;
-        _showWordDetails = false;
-        _currentDictWord = null;
-      });
-      return;
-    }
+    var nextIndex = _currentIndex + 1;
+    while (nextIndex < _dueWords.length) {
+      final cached = _reviewService.getCachedQuestion(nextIndex);
+      if (cached != null) {
+        setState(() {
+          _currentIndex = nextIndex;
+          _applyQuestion(cached);
+        });
+        _unlockTransitionAfterDelay();
+        _warmUpUpcoming(nextIndex);
+        return;
+      }
 
-    // Check if next question is already preloaded/cached in memory
-    final cached = _reviewService.getCachedQuestion(nextIndex);
-    if (cached != null) {
-      setState(() {
-        _currentIndex = nextIndex;
-        _applyQuestion(cached);
-      });
-      _unlockTransitionAfterDelay();
-      _warmUpUpcoming(nextIndex);
-      return;
-    }
+      // Trigger subtle loading indicator while resolving next question
+      setState(() {});
 
-    // If still resolving, trigger state rebuild so button shows subtle loading state
-    setState(() {});
-
-    final prepared = await _reviewService.getOrPrepareQuestion(
-      nextIndex,
-      context: context,
-    );
-
-    if (!mounted) {
-      _isTransitioning = false;
-      return;
-    }
-
-    if (prepared == null) {
-      print(
-        '⏩ [ReviewScreen] Skipping word at index $nextIndex (cloud data failed). Advancing to next word.',
+      final prepared = await _reviewService.getOrPrepareQuestion(
+        nextIndex,
+        context: context,
       );
-      _currentIndex = nextIndex;
-      _isTransitioning = false;
-      _proceedToNext();
-      return;
+
+      if (!mounted) {
+        _isTransitioning = false;
+        return;
+      }
+
+      if (prepared != null) {
+        setState(() {
+          _currentIndex = nextIndex;
+          _applyQuestion(prepared);
+        });
+        _unlockTransitionAfterDelay();
+        _warmUpUpcoming(nextIndex);
+        return;
+      }
+
+      debugPrint(
+        '[ReviewScreen] Skipping unpreparable word at index $nextIndex.',
+      );
+      nextIndex++;
     }
 
     setState(() {
-      _currentIndex = nextIndex;
-      _applyQuestion(prepared);
+      _currentIndex = _dueWords.length;
+      _isTransitioning = false;
+      _showWordDetails = false;
+      _currentDictWord = null;
     });
-    _unlockTransitionAfterDelay();
-    _warmUpUpcoming(nextIndex);
   }
 
   void _unlockTransitionAfterDelay() {
@@ -524,10 +523,10 @@ class _ReviewScreenState extends State<ReviewScreen> {
             }
             if (event.logicalKey == LogicalKeyboardKey.space) {
               if (_showWordDetails) {
-                _playAudio(
-                  _currentDictWord!.id.toString(),
-                  _currentDictWord!.text,
-                );
+                final dictWord = _currentDictWord;
+                if (dictWord != null) {
+                  _playAudio(dictWord.id.toString(), dictWord.text);
+                }
               } else {
                 if (_currentQuestionType == 'meaning' ||
                     _currentQuestionType == 'listening' ||
@@ -627,7 +626,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
             Icon(Icons.celebration, size: 64, color: Colors.yellow),
             SizedBox(height: 16),
             Text(
-              'Review Complete!',
+              AppStrings.t('Review Complete!', 'Révision terminée !'),
               style: Theme.of(
                 context,
               ).textTheme.headlineMedium?.copyWith(color: Colors.white),
@@ -646,44 +645,50 @@ class _ReviewScreenState extends State<ReviewScreen> {
       return Center(child: Text(AppStrings.t('Error loading word', 'Erreur de chargement du mot')));
     }
 
-    final currentProgress = _dueWords[_currentIndex];
+    final currentProgress = _currentIndex < _dueWords.length
+        ? _dueWords[_currentIndex]
+        : null;
     bool isMastered = _progressService.knownWordIds.contains(
       _currentDictWord!.id,
     );
     final p = _progressService.getProgress(_currentDictWord!.id);
-    final count = p?.rememberCount ?? currentProgress.rememberCount;
-    String stepText = isMastered ? 'Mastered' : 'Step $count';
+    final rawCount = p?.rememberCount ?? currentProgress?.rememberCount ?? 0;
+    final count = rawCount < 0 ? 0 : rawCount;
+    final maxStepIdx = _progressService.stepIntervals.length - 1;
+    final reachedMaxStep = isMastered || count > maxStepIdx;
+    final String stepText = reachedMaxStep
+        ? AppStrings.t('Mastered', 'Maîtrisé')
+        : AppStrings.t('Step $count', 'Étape $count');
     String nextStepText = '';
+    bool willMasterNext = false;
 
-    if (isMastered) {
-      nextStepText = 'Mastered!';
+    if (reachedMaxStep || count >= maxStepIdx) {
+      nextStepText = AppStrings.t('Mastered!', 'Maîtrisé !');
+      willMasterNext = true;
     } else {
-      // If count is 12, it is technically mastered (but handled by isMastered).
-      // Here count is <= 11.
-      final interval = _progressService.stepIntervals[count];
+      final interval = _progressService.stepIntervals[count.clamp(0, maxStepIdx)];
       final days = interval.inDays;
 
-      if (days == 0) {
-        nextStepText = 'Next: 1 day';
-      } else if (days == 1) {
-        nextStepText = 'Next: 1 day';
+      if (days <= 1) {
+        nextStepText = AppStrings.t('1 day', '1 jour');
       } else if (days < 7) {
-        nextStepText = 'Next: $days days';
+        nextStepText = AppStrings.t('$days days', '$days jours');
       } else if (days == 7) {
-        nextStepText = 'Next: 1 week';
+        nextStepText = AppStrings.t('1 week', '1 semaine');
       } else if (days == 14) {
-        nextStepText = 'Next: 2 weeks';
+        nextStepText = AppStrings.t('2 weeks', '2 semaines');
       } else if (days == 30) {
-        nextStepText = 'Next: 1 month';
+        nextStepText = AppStrings.t('1 month', '1 mois');
       } else if (days == 60) {
-        nextStepText = 'Next: 2 months';
+        nextStepText = AppStrings.t('2 months', '2 mois');
       } else if (days == 90) {
-        nextStepText = 'Next: 3 months';
+        nextStepText = AppStrings.t('3 months', '3 mois');
       } else if (days == 180) {
-        nextStepText = 'Next: 6 months';
+        nextStepText = AppStrings.t('6 months', '6 mois');
       } else {
-        nextStepText = 'Next: 12 months';
+        nextStepText = AppStrings.t('12 months', '12 mois');
       }
+      nextStepText = AppStrings.t('Next: $nextStepText', 'Suivant : $nextStepText');
     }
 
     return Center(
@@ -762,7 +767,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                   },
                   child: KeyedSubtree(
                     key: ValueKey<int>(_currentIndex),
-                    child: _buildCardView(stepText, nextStepText),
+                    child: _buildCardView(stepText, nextStepText, isMastered: isMastered, willMasterNext: willMasterNext),
                   ),
                 ),
               ),
@@ -773,7 +778,12 @@ class _ReviewScreenState extends State<ReviewScreen> {
     );
   }
 
-  Widget _buildCardView(String stepText, String nextStepText) {
+  Widget _buildCardView(
+    String stepText,
+    String nextStepText, {
+    required bool isMastered,
+    required bool willMasterNext,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -785,7 +795,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
               return FadeTransition(opacity: animation, child: child);
             },
             child: _showWordDetails
-                ? _buildWordDetailsOverlay(nextStepText)
+                ? _buildWordDetailsOverlay(
+                    nextStepText,
+                    isAlreadyMastered: isMastered,
+                    willMasterNext: willMasterNext,
+                  )
                 : _buildQuestionArea(),
           ),
         ),
@@ -920,6 +934,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
   }
 
   Widget _buildQuoteQuestion() {
+    if (_questionData is! WordQuote) {
+      return _buildMeaningQuestion();
+    }
     final quote = _questionData as WordQuote;
     final author = quote.authorName;
 
@@ -983,6 +1000,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
   }
 
   Widget _buildExampleQuestion() {
+    if (_questionData is! String || (_questionData as String).trim().isEmpty) {
+      return _buildMeaningQuestion();
+    }
     final example = _questionData as String;
 
     final pattern = RegExp(
@@ -1122,6 +1142,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
   }
 
   Widget _buildCompareQuestion() {
+    if (_questionData is! WordComparison) {
+      return _buildMeaningQuestion();
+    }
     final comp = _questionData as WordComparison;
 
     final pattern = RegExp(
@@ -1305,7 +1328,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
     }).toList();
   }
 
-  Widget _buildWordDetailsOverlay(String nextStepText) {
+  Widget _buildWordDetailsOverlay(
+    String nextStepText, {
+    bool isAlreadyMastered = false,
+    bool willMasterNext = false,
+  }) {
     String example = _getCurrentExample();
     String meaning = _currentDictWord!.meaning;
 
@@ -1323,29 +1350,17 @@ class _ReviewScreenState extends State<ReviewScreen> {
           final senses = _currentWordData!.senses.toList()..shuffle();
           matchingSense = senses.first;
         }
-        meaning = matchingSense.de;
+        if (matchingSense.de.trim().isNotEmpty) {
+          meaning = matchingSense.de;
+        }
         if (example.isEmpty) {
           example = matchingSense.ex.trim();
         }
       }
     }
 
-    List<String> availableImages = [];
-    if (_currentWordData != null) {
-      if (_currentWordData!.imageUrl != null &&
-          _currentWordData!.imageUrl!.isNotEmpty) {
-        availableImages.add(_currentWordData!.imageUrl!);
-      }
-      for (var sense in _currentWordData!.senses) {
-        if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty)
-          availableImages.add(sense.imageUrl!);
-        for (var tip in sense.tips) {
-          if (tip.imageUrl != null && tip.imageUrl!.isNotEmpty)
-            availableImages.add(tip.imageUrl!);
-        }
-      }
-    }
-    availableImages = availableImages.toSet().toList();
+    final List<String> availableImages =
+        _currentWordData?.allImageUrls ?? const [];
 
     String? preferredUrl = _progressService.getPreferredImage(
       _currentDictWord!.id,
@@ -1359,7 +1374,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       }
     }
 
-    bool isMastered = nextStepText == 'Mastered!';
+    bool isMastered = isAlreadyMastered;
     final rank = DatabaseService.getWordRank(_currentDictWord!.id);
 
     final wordText = _currentDictWord!.text;
@@ -1587,7 +1602,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                         padding: EdgeInsets.zero,
                         children: [
                           Text(
-                            'OTHER DEFINITIONS',
+                            AppStrings.t('OTHER DEFINITIONS', 'AUTRES DÉFINITIONS'),
                             style: TextStyle(
                               color: Colors.white38,
                               fontSize: 11,
@@ -1650,7 +1665,10 @@ class _ReviewScreenState extends State<ReviewScreen> {
                             ),
                             SizedBox(height: 8),
                             Text(
-                              'No illustration in dictionary',
+                              AppStrings.t(
+                                'No illustration in dictionary',
+                                'Aucune illustration dans le dictionnaire',
+                              ),
                               style: TextStyle(
                                 color: Colors.white38,
                                 fontSize: 13,
@@ -1715,12 +1733,15 @@ class _ReviewScreenState extends State<ReviewScreen> {
                           ],
                           Text(
                             _isTransitioning
-                                ? 'Next...'
+                                ? AppStrings.t('Next...', 'Suivant...')
                                 : isMastered
-                                ? 'MASTERED!'
-                                : nextStepText == 'Next: Mastered!'
-                                ? 'Move to Mastered!'
-                                : 'Review in ${nextStepText.replaceAll('Next: ', '')}',
+                                ? AppStrings.t('MASTERED!', 'MAÎTRISÉ !')
+                                : willMasterNext
+                                ? AppStrings.t('Move to Mastered!', 'Passer en Maîtrisé !')
+                                : AppStrings.t(
+                                    'Review in ${nextStepText.replaceAll('Next: ', '').replaceAll('Suivant : ', '')}',
+                                    'Réviser dans ${nextStepText.replaceAll('Next: ', '').replaceAll('Suivant : ', '')}',
+                                  ),
                             style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
@@ -1774,11 +1795,11 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
                         final String msg = newTreatedAsCorrect
                             ? (isNowMastered
-                                  ? 'Result inverted: Mastered!'
-                                  : 'Result inverted: Advanced to Step $stepNum')
+                                  ? AppStrings.t('Result inverted: Mastered!', 'Résultat inversé : Maîtrisé !')
+                                  : AppStrings.t('Result inverted: Advanced to Step $stepNum', 'Résultat inversé : Étape $stepNum'))
                             : (stepNum == 1
-                                  ? 'Result inverted: Reset to Step 1'
-                                  : 'Result inverted: Moved back to Step $stepNum');
+                                  ? AppStrings.t('Result inverted: Reset to Step 1', 'Résultat inversé : Étape 1')
+                                  : AppStrings.t('Result inverted: Moved back to Step $stepNum', 'Résultat inversé : Étape $stepNum'));
 
                         ScaffoldMessenger.of(context).hideCurrentSnackBar();
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -1838,9 +1859,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
                             Text(
                               wasCorrect
                                   ? (isResetMode
-                                        ? 'Treat as Incorrect (Reset to Step 1)'
-                                        : 'Treat as Incorrect (Previous Step)')
-                                  : 'Treat as Correct (Next Step)',
+                                        ? AppStrings.t('Treat as Incorrect (Reset to Step 1)', 'Compter comme faux (Étape 1)')
+                                        : AppStrings.t('Treat as Incorrect (Previous Step)', 'Compter comme faux (-1 étape)'))
+                                  : AppStrings.t('Treat as Correct (Next Step)', 'Compter comme juste (+1 étape)'),
                             ),
                           ],
                         ),

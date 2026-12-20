@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
-import 'dart:math';
 import '../services/progress_service.dart';
 import '../services/settings_service.dart';
 import '../services/database_service.dart';
@@ -162,9 +161,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
     }
 
     if (prepared == null) {
-      print('⚠️ [LearningSession] Skipping broken word $wordId.');
-      _progressService.graduateWord(wordId);
-      _graduated.add(wordId);
+      debugPrint('⚠️ [LearningSession] Skipping unpreparable word $wordId.');
       _recentViews.remove(wordId);
       _testQueue.remove(wordId);
       _isTransitioning = false;
@@ -183,20 +180,36 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
     dynamic questionData = variant.questionData;
 
     if (variant.type == 'meaning' || variant.type == 'listening') {
-      final freshDistractors = _reviewService.getRelevantDistractors(3, excludeId: wordId);
-      options = [
-        ReviewOption(prepared.word.id, prepared.word.meaning, true),
-        ...freshDistractors.map((d) => ReviewOption(d.id, d.meaning, false)),
-      ];
+      final targetMeaning = prepared.word.meaning.trim().isNotEmpty
+          ? prepared.word.meaning.trim()
+          : (prepared.wordData?.senses.isNotEmpty == true
+                ? prepared.wordData!.senses.first.de.trim()
+                : prepared.word.text);
+      final freshDistractors = _reviewService
+          .getRelevantDistractors(6, excludeId: wordId)
+          .where((d) => d.meaning.trim().isNotEmpty)
+          .take(3)
+          .toList();
+      if (freshDistractors.isNotEmpty) {
+        options = [
+          ReviewOption(prepared.word.id, targetMeaning, true),
+          ...freshDistractors.map((d) => ReviewOption(d.id, d.meaning, false)),
+        ];
+      }
     } else if (variant.type == 'example' && prepared.wordData != null) {
-      final sensesWithEx = prepared.wordData!.senses.where((s) => s.ex.isNotEmpty).toList();
+      final sensesWithEx = prepared.wordData!.senses
+          .where((s) => s.ex.trim().isNotEmpty)
+          .toList();
       if (sensesWithEx.isNotEmpty) {
         sensesWithEx.shuffle();
-        questionData = sensesWithEx.first.ex;
+        questionData = sensesWithEx.first.ex.trim();
       }
     } else if (variant.type == 'quote' && prepared.wordData != null && prepared.wordData!.quotes.isNotEmpty) {
       final quotes = prepared.wordData!.quotes.toList()..shuffle();
       questionData = quotes.first;
+    }
+    if (options.isEmpty) {
+      options = [ReviewOption(prepared.word.id, prepared.word.meaning.isNotEmpty ? prepared.word.meaning : prepared.word.text, true)];
     }
     options.shuffle();
 
@@ -241,13 +254,20 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
       _audioPlayer.play(AssetSource('sounds/fail.mp3'));
     }
 
-    if (_currentWordData == null || !_currentWordData!.senses.any((s) => s.imageUrl != null && s.imageUrl!.isNotEmpty)) {
-      WordApiService.fetchWordData(_currentDictWord!.id.toString(), wordText: _currentDictWord!.text, isPrefetch: true).then((json) {
-        if (mounted && json.isNotEmpty) {
-          setState(() {
-            _currentWordData = WordData.fromJson(_currentDictWord!.id, json);
-          });
+    final targetWord = _currentDictWord!;
+    if (_currentWordData == null || _currentWordData!.allImageUrls.isEmpty) {
+      WordApiService.fetchWordData(targetWord.id.toString(), wordText: targetWord.text, isPrefetch: true).then((json) {
+        if (!mounted || json.isEmpty || _currentDictWord?.id != targetWord.id) {
+          return;
         }
+        try {
+          final refreshed = WordData.fromJson(targetWord.id, json);
+          if (mounted && _currentDictWord?.id == targetWord.id) {
+            setState(() {
+              _currentWordData = refreshed;
+            });
+          }
+        } catch (_) {}
       }).catchError((_) {});
     }
 
@@ -471,7 +491,10 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
             }
             if (event.logicalKey == LogicalKeyboardKey.space) {
               if (_showWordDetails) {
-                _playAudio(_currentDictWord!.id.toString(), _currentDictWord!.text);
+                final dictWord = _currentDictWord;
+                if (dictWord != null) {
+                  _playAudio(dictWord.id.toString(), dictWord.text);
+                }
               } else {
                 if (['meaning', 'listening', 'synonym', 'antonym', 'misspelling'].contains(_currentQuestionType)) {
                   if (_activePreparedQuestion?.wordAudioPath != null && _activePreparedQuestion!.wordAudioPath!.isNotEmpty) {
@@ -783,6 +806,9 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
   }
 
   Widget _buildQuoteQuestion() {
+    if (_questionData is! WordQuote) {
+      return _buildMeaningQuestion();
+    }
     final quote = _questionData as WordQuote;
     final author = quote.authorName;
 
@@ -846,6 +872,9 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
   }
 
   Widget _buildExampleQuestion() {
+    if (_questionData is! String || (_questionData as String).trim().isEmpty) {
+      return _buildMeaningQuestion();
+    }
     final example = _questionData as String;
 
     final pattern = RegExp(
@@ -985,6 +1014,9 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
   }
 
   Widget _buildCompareQuestion() {
+    if (_questionData is! WordComparison) {
+      return _buildMeaningQuestion();
+    }
     final comp = _questionData as WordComparison;
 
     final pattern = RegExp(
@@ -1193,22 +1225,8 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
       }
     }
 
-    List<String> availableImages = [];
-    if (_currentWordData != null) {
-      if (_currentWordData!.imageUrl != null &&
-          _currentWordData!.imageUrl!.isNotEmpty) {
-        availableImages.add(_currentWordData!.imageUrl!);
-      }
-      for (var sense in _currentWordData!.senses) {
-        if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty)
-          availableImages.add(sense.imageUrl!);
-        for (var tip in sense.tips) {
-          if (tip.imageUrl != null && tip.imageUrl!.isNotEmpty)
-            availableImages.add(tip.imageUrl!);
-        }
-      }
-    }
-    availableImages = availableImages.toSet().toList();
+    final List<String> availableImages =
+        _currentWordData?.allImageUrls ?? const [];
 
     String? preferredUrl = _progressService.getPreferredImage(
       _currentDictWord!.id,
@@ -1377,11 +1395,11 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
 
                       final String msg = newTreatedAsCorrect
                           ? (isNowMastered
-                                ? 'Result inverted: Mastered!'
-                                : 'Result inverted: Advanced to Step $stepNum')
+                                ? AppStrings.t('Result inverted: Mastered!', 'Résultat inversé : Maîtrisé !')
+                                : AppStrings.t('Result inverted: Advanced to Step $stepNum', 'Résultat inversé : Étape $stepNum'))
                           : (stepNum == 1
-                                ? 'Result inverted: Reset to Step 1'
-                                : 'Result inverted: Moved back to Step $stepNum');
+                                ? AppStrings.t('Result inverted: Reset to Step 1', 'Résultat inversé : Étape 1')
+                                : AppStrings.t('Result inverted: Moved back to Step $stepNum', 'Résultat inversé : Étape $stepNum'));
 
                       ScaffoldMessenger.of(context).hideCurrentSnackBar();
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -1441,9 +1459,9 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                           Text(
                             wasCorrect
                                 ? (isResetMode
-                                      ? 'Treat as Incorrect (Reset to Step 1)'
-                                      : 'Treat as Incorrect (Previous Step)')
-                                : 'Treat as Correct (Next Step)',
+                                      ? AppStrings.t('Treat as Incorrect (Reset to Step 1)', 'Compter comme faux (Étape 1)')
+                                      : AppStrings.t('Treat as Incorrect (Previous Step)', 'Compter comme faux (-1 étape)'))
+                                : AppStrings.t('Treat as Correct (Next Step)', 'Compter comme juste (+1 étape)'),
                           ),
                         ],
                       ),
@@ -1592,7 +1610,7 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                         padding: EdgeInsets.zero,
                         children: [
                           Text(
-                            'OTHER DEFINITIONS',
+                            AppStrings.t('OTHER DEFINITIONS', 'AUTRES DÉFINITIONS'),
                             style: TextStyle(
                               color: Colors.white38,
                               fontSize: 11,
@@ -1655,7 +1673,10 @@ class _LearningSessionScreenState extends State<LearningSessionScreen> {
                             ),
                             SizedBox(height: 8),
                             Text(
-                              'No illustration in dictionary',
+                              AppStrings.t(
+                                'No illustration in dictionary',
+                                'Aucune illustration dans le dictionnaire',
+                              ),
                               style: TextStyle(
                                 color: Colors.white38,
                                 fontSize: 13,

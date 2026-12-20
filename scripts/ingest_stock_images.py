@@ -47,11 +47,22 @@ FR_STOPWORDS = {
 TOKEN_RE = re.compile(r"[a-zàâäéèêëîïôöùûüÿçœæ]{4,}", re.IGNORECASE)
 
 
-def ensure_sense_index_column(conn: sqlite3.Connection):
+def ensure_tables(conn: sqlite3.Connection):
     cols = {r[1] for r in conn.execute("PRAGMA table_info(word_images)").fetchall()}
     if "sense_index" not in cols:
         conn.execute("ALTER TABLE word_images ADD COLUMN sense_index INTEGER DEFAULT 0")
-        conn.commit()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS word_image_attempts (
+            word_id     INTEGER NOT NULL,
+            sense_index INTEGER NOT NULL DEFAULT 0,
+            status      TEXT NOT NULL DEFAULT 'empty',
+            tried_at    INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (word_id, sense_index)
+        )
+        """
+    )
+    conn.commit()
 
 
 def extract_sense_keyword(lemma: str, definition: str) -> str:
@@ -64,7 +75,12 @@ def extract_sense_keyword(lemma: str, definition: str) -> str:
     return ""
 
 
-def fetch_pixabay_hits(query: str, api_key: str, per_page: int = 6) -> list[str]:
+def fetch_pixabay_hits(
+    query: str,
+    api_key: str,
+    per_page: int = 8,
+    image_type: str = "photo",
+) -> list[str]:
     try:
         r = requests.get(
             "https://pixabay.com/api/",
@@ -72,7 +88,7 @@ def fetch_pixabay_hits(query: str, api_key: str, per_page: int = 6) -> list[str]
                 "key": api_key,
                 "q": query,
                 "lang": "fr",
-                "image_type": "photo",
+                "image_type": image_type,
                 "safesearch": "true",
                 "per_page": per_page,
             },
@@ -150,16 +166,22 @@ def main():
     parser = argparse.ArgumentParser(description="Multi-sense Plan B image enrichment.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--commons-limit", type=int, default=1200)
-    parser.add_argument("--stock-limit", type=int, default=350, help="Max words to enrich per run")
+    parser.add_argument("--stock-limit", type=int, default=600, help="Max words to enrich per run")
     parser.add_argument("--max-requests", type=int, default=1100, help="Hard API request cap per run")
     parser.add_argument("--max-senses", type=int, default=4, help="Max senses per word to attach images to")
+    parser.add_argument("--images-per-word", type=int, default=4, help="Target gallery images per word")
+    parser.add_argument("--retry-after-days", type=int, default=30, help="Skip recently empty searches for N days")
+    parser.add_argument("--retry-empty", action="store_true", help="Ignore cached empty attempts")
     parser.add_argument("--delay", type=float, default=1.8, help="Seconds between Pixabay calls")
     args = parser.parse_args()
 
     pixabay_keys = get_pixabay_keys()
     conn = sqlite3.connect(args.db)
-    ensure_sense_index_column(conn)
+    ensure_tables(conn)
     cur = conn.cursor()
+
+    now_ts = int(time.time())
+    cutoff_ts = now_ts - max(1, args.retry_after_days) * 86400
 
     existing_pairs = set()
     existing_urls_by_word = {}
@@ -169,69 +191,155 @@ def main():
         existing_pairs.add((wid, int(s_idx)))
         existing_urls_by_word.setdefault(wid, set()).add(url)
 
+    recent_empty_pairs = set()
+    if not args.retry_empty:
+        for wid, s_idx in cur.execute(
+            "SELECT word_id, sense_index FROM word_image_attempts WHERE tried_at >= ?",
+            (cutoff_ts,),
+        ):
+            recent_empty_pairs.add((wid, int(s_idx)))
+
     words = cur.execute(
         "SELECT id, lemma, primary_pos_fr, rank FROM words ORDER BY rank ASC"
     ).fetchall()
 
     added = 0
     requests_made = 0
+    skipped_recent = 0
+
+    def record_attempt(wid: int, s_idx: int, status: str):
+        cur.execute(
+            """
+            INSERT INTO word_image_attempts (word_id, sense_index, status, tried_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(word_id, sense_index) DO UPDATE SET
+                status = excluded.status,
+                tried_at = excluded.tried_at
+            """,
+            (wid, int(s_idx), status, now_ts),
+        )
 
     if pixabay_keys:
-        print(f"Pixabay Multi-Sense Enrichment active ({len(pixabay_keys)} key(s), delay={args.delay}s, budget={args.max_requests} reqs)...")
+        print(
+            f"Pixabay Multi-Sense Enrichment active ({len(pixabay_keys)} key(s), "
+            f"delay={args.delay}s, budget={args.max_requests} reqs, target={args.images_per_word} imgs/word)..."
+        )
         words_processed = 0
         for wid, lem, pos_fr, rank in words:
-            if pos_fr not in ("nom", "verbe", "adjectif"):
+            if pos_fr not in ("nom", "verbe", "adjectif", "adverbe"):
                 continue
+            used_urls = existing_urls_by_word.setdefault(wid, set())
+            if len(used_urls) >= args.images_per_word:
+                continue
+
             senses = cur.execute(
                 "SELECT sense_index, definition FROM word_senses WHERE word_id = ? ORDER BY sense_index ASC LIMIT ?",
                 (wid, args.max_senses),
             ).fetchall()
-            missing_senses = [(s_idx, defn) for s_idx, defn in senses if (wid, int(s_idx)) not in existing_pairs]
-            if not missing_senses:
+            if not senses:
+                continue
+
+            missing_senses = [
+                (int(s_idx), defn)
+                for s_idx, defn in senses
+                if (wid, int(s_idx)) not in existing_pairs
+                and (wid, int(s_idx)) not in recent_empty_pairs
+            ]
+            # Even if all senses already have 1 image, fetch extra gallery images up to images_per_word
+            # if we have not tried gallery backfill (-1 sentinel) recently.
+            needs_gallery_backfill = (
+                not missing_senses
+                and len(used_urls) < args.images_per_word
+                and (wid, -1) not in recent_empty_pairs
+            )
+            if not missing_senses and not needs_gallery_backfill:
+                if (wid, 0) in recent_empty_pairs:
+                    skipped_recent += 1
                 continue
             if words_processed >= args.stock_limit or requests_made >= args.max_requests:
                 break
 
             words_processed += 1
-            used_urls = existing_urls_by_word.setdefault(wid, set())
             fallback_pool = []
 
-            for s_idx, defn in missing_senses:
-                if requests_made >= args.max_requests:
+            target_slots = missing_senses if missing_senses else [(0, senses[0][1])]
+            for s_idx, defn in target_slots:
+                if requests_made >= args.max_requests or len(used_urls) >= args.images_per_word:
                     break
                 key = pixabay_keys[requests_made % len(pixabay_keys)]
-                if s_idx == 0:
-                    hits = fetch_pixabay_hits(lem, key, per_page=6)
+                if s_idx == 0 or needs_gallery_backfill:
+                    hits = fetch_pixabay_hits(lem, key, per_page=8, image_type="photo")
                     requests_made += 1
                     time.sleep(args.delay)
-                    fallback_pool.extend(hits)
+                    if not hits and requests_made < args.max_requests:
+                        key_vec = pixabay_keys[requests_made % len(pixabay_keys)]
+                        hits = fetch_pixabay_hits(lem, key_vec, per_page=6, image_type="all")
+                        requests_made += 1
+                        time.sleep(args.delay)
+                    for u in hits:
+                        if u not in fallback_pool:
+                            fallback_pool.append(u)
                 else:
                     kw = extract_sense_keyword(lem, defn)
                     query = f"{lem} {kw}" if kw else lem
-                    hits = fetch_pixabay_hits(query, key, per_page=3)
+                    hits = fetch_pixabay_hits(query, key, per_page=4, image_type="photo")
                     requests_made += 1
                     time.sleep(args.delay)
+                    for u in hits:
+                        if u not in fallback_pool:
+                            fallback_pool.append(u)
                     if not hits and not fallback_pool and requests_made < args.max_requests:
                         key2 = pixabay_keys[requests_made % len(pixabay_keys)]
-                        fallback_pool.extend(fetch_pixabay_hits(lem, key2, per_page=6))
+                        extra_hits = fetch_pixabay_hits(lem, key2, per_page=8, image_type="all")
+                        for u in extra_hits:
+                            if u not in fallback_pool:
+                                fallback_pool.append(u)
                         requests_made += 1
                         time.sleep(args.delay)
 
                 chosen = next((u for u in hits if u not in used_urls), None)
                 if not chosen:
                     chosen = next((u for u in fallback_pool if u not in used_urls), None)
+                if not chosen and s_idx == 0 and pos_fr == "nom":
+                    commons_url = fetch_commons_photo(lem)
+                    if commons_url and commons_url not in used_urls:
+                        chosen = commons_url
+
                 if chosen:
+                    src_label = "commons_search" if "wikimedia.org" in chosen else "pixabay"
                     cur.execute(
-                        "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, ?, ?, 'pixabay')",
-                        (wid, int(s_idx), chosen),
+                        "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, ?, ?, ?)",
+                        (wid, int(s_idx), chosen, src_label),
                     )
                     used_urls.add(chosen)
                     existing_pairs.add((wid, int(s_idx)))
+                    record_attempt(wid, int(s_idx), "found")
                     added += 1
+                else:
+                    record_attempt(wid, -1 if needs_gallery_backfill else int(s_idx), "empty")
+
+            # Attach extra unused hits from fallback_pool directly into gallery up to images_per_word
+            # with ZERO extra Pixabay API requests!
+            if fallback_pool and len(used_urls) < args.images_per_word:
+                for extra_u in fallback_pool:
+                    if len(used_urls) >= args.images_per_word:
+                        break
+                    if extra_u not in used_urls:
+                        cur.execute(
+                            "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, 0, ?, 'pixabay')",
+                            (wid, extra_u),
+                        )
+                        used_urls.add(extra_u)
+                        added += 1
+                if needs_gallery_backfill:
+                    record_attempt(wid, -1, "found")
 
             if words_processed % 25 == 0:
                 conn.commit()
-                print(f"  Words={words_processed}/{args.stock_limit} | ImagesAdded={added} | Reqs={requests_made}/{args.max_requests}")
+                print(
+                    f"  Words={words_processed}/{args.stock_limit} | ImagesAdded={added} "
+                    f"| Reqs={requests_made}/{args.max_requests} | SkippedCached={skipped_recent}"
+                )
 
         conn.commit()
     else:
@@ -240,7 +348,9 @@ def main():
         candidates = [
             (wid, lem, pos_fr, rank)
             for wid, lem, pos_fr, rank in words
-            if wid not in existing_wids and pos_fr == "nom"
+            if wid not in existing_wids
+            and pos_fr == "nom"
+            and (wid, 0) not in recent_empty_pairs
         ][: args.commons_limit]
 
         for idx, (wid, lem, pos_fr, rank) in enumerate(candidates, 1):
@@ -252,14 +362,17 @@ def main():
                     "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, 0, ?, 'commons_search')",
                     (wid, url),
                 )
+                record_attempt(wid, 0, "found")
                 added += 1
+            else:
+                record_attempt(wid, 0, "empty")
             if idx % 25 == 0:
                 conn.commit()
                 print(f"  Commons fallback {idx}/{len(candidates)} (added={added})")
         conn.commit()
 
     conn.close()
-    print(f"=== Plan B Images Added: {added} (API requests: {requests_made}) ===")
+    print(f"=== Plan B Images Added: {added} (API requests: {requests_made}, skipped cached: {skipped_recent}) ===")
 
 
 if __name__ == "__main__":

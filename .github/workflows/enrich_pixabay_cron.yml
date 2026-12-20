@@ -8,7 +8,7 @@ on:
       stock_limit:
         description: 'Max words to enrich with multi-sense Pixabay photos this run'
         required: false
-        default: '350'
+        default: '600'
         type: string
       max_requests:
         description: 'Hard Pixabay API request budget this run'
@@ -52,8 +52,9 @@ jobs:
           PIXABAY_API_KEYS: ${{ secrets.PIXABAY_API_KEYS }}
         run: |
           python scripts/ingest_stock_images.py \
-            --stock-limit "${{ inputs.stock_limit || '350' }}" \
+            --stock-limit "${{ inputs.stock_limit || '600' }}" \
             --max-requests "${{ inputs.max_requests || '1100' }}" \
+            --images-per-word 4 \
             --delay 1.8
 
       - name: Mirror New Images Encrypted to Hugging Face

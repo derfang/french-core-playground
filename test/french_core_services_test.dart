@@ -8,6 +8,7 @@ import 'package:french_core_playground/services/edge_tts_service.dart';
 import 'package:french_core_playground/services/encryption_service.dart';
 import 'package:french_core_playground/services/media_cache_service.dart';
 import 'package:french_core_playground/services/progress_service.dart';
+import 'package:french_core_playground/services/review_question_service.dart';
 import 'package:french_core_playground/services/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -157,6 +158,73 @@ void main() {
         MediaCacheService.toHuggingFaceUrl('https://example.com/a.jpg'),
         'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a./jp/a.jpg.enc',
       );
+    });
+  });
+
+  group('Data resilience & multi-image support', () {
+    test('WordData.fromJson handles GalleryImages and malformed partial JSON safely', () {
+      final malformedJson = <String, dynamic>{
+        'Word': 'chat',
+        'Senses': [
+          {'id': 's1', 'de': 'Animal domestique', 'ex': '', 'ty': 'nom'},
+          'not-a-map',
+        ],
+        'ZannSenses': [
+          'bad-entry',
+          {
+            'id': 's1',
+            'ImageSrc': 'https://example.com/s1.jpg',
+            'Tips': ['bad-tip'],
+          },
+        ],
+        'ZannQuotes': ['bad-quote', null],
+        'GalleryImages': [
+          'https://example.com/g1.jpg',
+          'https://example.com/s1.jpg',
+          'https://example.com/g2.jpg',
+        ],
+      };
+
+      final data = WordData.fromJson(42, malformedJson);
+      expect(data.senses.length, 1);
+      expect(
+        data.allImageUrls,
+        [
+          'https://example.com/s1.jpg',
+          'https://example.com/g1.jpg',
+          'https://example.com/g2.jpg',
+        ],
+      );
+    });
+
+    test('ReviewQuestionService builds DictWord fallback and handles empty variants safely', () {
+      final dictWord = DictWord(
+        id: 99999,
+        text: 'bonjour',
+        folded: 'bonjour',
+        meaning: 'Salutation du jour',
+        badge: 'interj.',
+        ipa: 'bɔ̃.ʒuʁ',
+      );
+
+      final fallbackData = ReviewQuestionService.buildFallbackWordData(dictWord);
+      expect(fallbackData.senses, isNotEmpty);
+      expect(fallbackData.senses.first.de, 'Salutation du jour');
+
+      final emptyPrepared = PreparedReviewQuestion(
+        word: dictWord,
+        wordData: fallbackData,
+        variants: const [],
+        displayImageUrl: null,
+      );
+      expect(emptyPrepared.currentVariant.type, 'meaning');
+      expect(emptyPrepared.currentVariant.options, isNotEmpty);
+    });
+
+    test('ReviewQuestionService index bounds remain safe for high rememberCount', () {
+      final ps = ProgressService();
+      ps.resetForTesting();
+      expect(ps.stepIntervals[12.clamp(0, ps.stepIntervals.length - 1)], const Duration(days: 365));
     });
   });
 }

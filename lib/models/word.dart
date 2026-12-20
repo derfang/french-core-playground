@@ -277,6 +277,7 @@ class WordData {
   final String misspellings;
   final List<WordPhrase> phrases;
   final List<WordPhrase> compounds;
+  final List<String> galleryImages;
 
   WordData({
     required this.wordId,
@@ -296,33 +297,63 @@ class WordData {
     required this.phrases,
     required this.compounds,
     this.imageUrl,
+    this.galleryImages = const [],
   });
+
+  /// Deduplicated ordered list of all image URLs available for this word.
+  List<String> get allImageUrls {
+    final seen = <String>{};
+    final out = <String>[];
+    void addIfValid(String? url) {
+      final clean = url?.trim();
+      if (clean != null && clean.isNotEmpty && seen.add(clean)) {
+        out.add(clean);
+      }
+    }
+
+    addIfValid(imageUrl);
+    for (final g in galleryImages) {
+      addIfValid(g);
+    }
+    for (final sense in senses) {
+      addIfValid(sense.imageUrl);
+      for (final tip in sense.tips) {
+        addIfValid(tip.imageUrl);
+      }
+    }
+    return out;
+  }
 
   factory WordData.fromJson(int wordId, Map<String, dynamic> json) {
     List<WordSense> senseList = [];
-    if (json['Senses'] != null) {
-      senseList = (json['Senses'] as List)
-          .map((i) => WordSense.fromJson(Map<String, dynamic>.from(i as Map)))
-          .toList();
+    if (json['Senses'] is List) {
+      for (final item in (json['Senses'] as List)) {
+        if (item is Map) {
+          senseList.add(WordSense.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
     }
 
     List<WordQuote> quoteList = [];
-    if (json['Quotes'] != null) {
-      quoteList = (json['Quotes'] as List)
-          .map((i) => WordQuote.fromString(i.toString()))
-          .toList();
+    if (json['Quotes'] is List) {
+      for (final item in (json['Quotes'] as List)) {
+        if (item != null && item.toString().trim().isNotEmpty) {
+          quoteList.add(WordQuote.fromString(item.toString()));
+        }
+      }
     }
 
-    if (json['ZannQuotes'] != null) {
-      final zannQuotes = json['ZannQuotes'] as List;
-      for (final zq in zannQuotes) {
-        final text = zq['Text']?.toString() ?? '';
-        final imageSrc = zq['ImageSrc']?.toString() ?? '';
+    if (json['ZannQuotes'] is List) {
+      for (final zq in (json['ZannQuotes'] as List)) {
+        if (zq is! Map) continue;
+        final zqMap = Map<String, dynamic>.from(zq);
+        final text = zqMap['Text']?.toString() ?? '';
+        final imageSrc = zqMap['ImageSrc']?.toString() ?? '';
         if (imageSrc.isNotEmpty) {
           for (final q in quoteList) {
             if (text.contains(q.text) ||
                 q.text.contains(text) ||
-                q.authorName == zq['Name']) {
+                q.authorName == zqMap['Name']?.toString()) {
               q.imageUrl = imageSrc;
               break;
             }
@@ -332,76 +363,115 @@ class WordData {
     }
 
     List<WordVideo> videoList = [];
-    if (json['Videos'] != null) {
-      videoList = (json['Videos'] as List)
-          .map((i) => WordVideo.fromString(i.toString()))
-          .where((v) => v.youtubeId.isNotEmpty)
-          .toList();
+    if (json['Videos'] is List) {
+      for (final item in (json['Videos'] as List)) {
+        if (item != null) {
+          final v = WordVideo.fromString(item.toString());
+          if (v.youtubeId.isNotEmpty) {
+            videoList.add(v);
+          }
+        }
+      }
     }
 
     List<AudioSentence> audioList = [];
-    if (json['AudioSentences'] != null) {
-      audioList = (json['AudioSentences'] as List)
-          .map(
-            (i) => AudioSentence.fromJson(Map<String, dynamic>.from(i as Map)),
-          )
-          .where((a) => a.text.isNotEmpty && a.audioUrl.isNotEmpty)
-          .toList();
+    if (json['AudioSentences'] is List) {
+      for (final item in (json['AudioSentences'] as List)) {
+        if (item is Map) {
+          final a = AudioSentence.fromJson(Map<String, dynamic>.from(item));
+          if (a.text.isNotEmpty && a.audioUrl.isNotEmpty) {
+            audioList.add(a);
+          }
+        }
+      }
     }
 
     List<WordComparison> comparisonList = [];
-    if (json['Comparisons'] != null) {
-      comparisonList = (json['Comparisons'] as List)
-          .map((i) => WordComparison.fromString(i.toString()))
-          .toList();
+    if (json['Comparisons'] is List) {
+      for (final item in (json['Comparisons'] as List)) {
+        if (item != null && item.toString().trim().isNotEmpty) {
+          comparisonList.add(WordComparison.fromString(item.toString()));
+        }
+      }
     }
 
     List<String> parseStringList(String key) {
-      if (json[key] != null) {
-        return (json[key] as List).map((e) => e.toString()).toList();
+      final raw = json[key];
+      if (raw is List) {
+        return raw
+            .where((e) => e != null && e.toString().trim().isNotEmpty)
+            .map((e) => e.toString())
+            .toList();
       }
       return [];
     }
 
     List<WordPhrase> parsePhraseList(String key) {
-      if (json[key] != null) {
-        return (json[key] as List)
-            .map((i) => WordPhrase.fromJson(Map<String, dynamic>.from(i as Map)))
-            .toList();
+      final raw = json[key];
+      if (raw is List) {
+        final out = <WordPhrase>[];
+        for (final item in raw) {
+          if (item is Map) {
+            out.add(WordPhrase.fromJson(Map<String, dynamic>.from(item)));
+          }
+        }
+        return out;
       }
       return [];
     }
 
-    final zannSenses = json['ZannSenses'] as List?;
+    final rawZannSenses = json['ZannSenses'];
+    final List<Map<String, dynamic>> zannSenses = [];
+    if (rawZannSenses is List) {
+      for (final item in rawZannSenses) {
+        if (item is Map) {
+          zannSenses.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
+
     String? mainImageUrl = json['ZannWordImage']?.toString();
-    if (mainImageUrl != null && mainImageUrl.isEmpty) {
+    if (mainImageUrl != null && mainImageUrl.trim().isEmpty) {
       mainImageUrl = null;
     }
 
-    if (zannSenses != null && zannSenses.isNotEmpty) {
+    if (zannSenses.isNotEmpty) {
       if (mainImageUrl == null || mainImageUrl.isEmpty) {
-        mainImageUrl = zannSenses.first['ImageSrc']?.toString();
+        final firstSrc = zannSenses.first['ImageSrc']?.toString();
+        if (firstSrc != null && firstSrc.trim().isNotEmpty) {
+          mainImageUrl = firstSrc;
+        }
       }
 
       for (final sense in senseList) {
-        final zSenseList = zannSenses
-            .cast<Map<String, dynamic>>()
-            .where((s) => s['id'] == sense.id)
-            .toList();
+        final zSenseList =
+            zannSenses.where((s) => s['id']?.toString() == sense.id).toList();
         if (zSenseList.isNotEmpty) {
           final zSense = zSenseList.first;
-          sense.imageUrl = zSense['ImageSrc']?.toString();
+          final src = zSense['ImageSrc']?.toString();
+          if (src != null && src.trim().isNotEmpty) {
+            sense.imageUrl = src;
+          }
 
-          final zTips = zSense['Tips'] as List?;
-          if (zTips != null) {
-            for (int i = 0; i < sense.tips.length; i++) {
-              if (i < zTips.length) {
-                sense.tips[i].imageUrl = zTips[i]['imageUrl']?.toString();
+          final zTips = zSense['Tips'];
+          if (zTips is List) {
+            for (int i = 0; i < sense.tips.length && i < zTips.length; i++) {
+              final tipItem = zTips[i];
+              if (tipItem is Map) {
+                final tipImg = tipItem['imageUrl']?.toString();
+                if (tipImg != null && tipImg.trim().isNotEmpty) {
+                  sense.tips[i].imageUrl = tipImg;
+                }
               }
             }
           }
         }
       }
+    }
+
+    final gallery = parseStringList('GalleryImages');
+    if (mainImageUrl == null && gallery.isNotEmpty) {
+      mainImageUrl = gallery.first;
     }
 
     return WordData(
@@ -422,6 +492,7 @@ class WordData {
       phrases: parsePhraseList('Phrases'),
       compounds: parsePhraseList('Compounds'),
       imageUrl: mainImageUrl,
+      galleryImages: gallery,
     );
   }
 }

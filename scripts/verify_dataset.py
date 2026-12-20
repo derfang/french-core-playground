@@ -83,8 +83,34 @@ def main():
         senses_by_word.setdefault(wid, []).append((defn, best_ex))
 
     audio_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_audio_sentences")}
-    image_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_images WHERE length(trim(coalesce(original_url, ''))) > 0")}
+    image_counts = {}
+    for wid_img, cnt_img in cur.execute(
+        "SELECT word_id, COUNT(DISTINCT original_url) FROM word_images WHERE length(trim(coalesce(original_url, ''))) > 0 GROUP BY word_id"
+    ):
+        image_counts[wid_img] = int(cnt_img)
+    image_wids = set(image_counts.keys())
+    multi_image_wids = {wid_img for wid_img, cnt_img in image_counts.items() if cnt_img >= 2}
     quote_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_quotes")}
+    video_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_videos")}
+
+    syn_wids = set()
+    ant_wids = set()
+    homo_wids = set()
+    expr_wids = set()
+    derived_wids = set()
+    for r_wid, r_syn, r_ant, r_homo, r_expr, r_der in cur.execute(
+        "SELECT word_id, synonyms_json, antonyms_json, homophones_json, expressions_json, derived_json FROM word_relations"
+    ):
+        if r_syn and len(r_syn.strip()) > 2:
+            syn_wids.add(r_wid)
+        if r_ant and len(r_ant.strip()) > 2:
+            ant_wids.add(r_wid)
+        if r_homo and len(r_homo.strip()) > 2:
+            homo_wids.add(r_wid)
+        if r_expr and len(r_expr.strip()) > 2:
+            expr_wids.add(r_wid)
+        if r_der and len(r_der.strip()) > 2:
+            derived_wids.add(r_wid)
 
     for wid, lemma, folded, rank, badge, ipa, short_meaning in words:
         if wid in seen_ids:
@@ -209,6 +235,9 @@ def main():
     conn.close()
 
     total = len(words)
+    zero_img = total - len(image_wids)
+    single_img = len(image_wids) - len(multi_image_wids)
+    multi_img = len(multi_image_wids)
     report = {
         "total_words": total,
         "bundled_json_checked": bundled_checked,
@@ -216,6 +245,21 @@ def main():
         "critical_error_count": len(critical_errors),
         "critical_errors": critical_errors[:200],
         "flagged_counts": {k: len(v) for k, v in flagged.items()},
+        "image_distribution": {
+            "0_images": zero_img,
+            "1_image": single_img,
+            "2_plus_images": multi_img,
+        },
+        "field_coverage": {
+            "synonyms": len(syn_wids),
+            "antonyms": len(ant_wids),
+            "homophones": len(homo_wids),
+            "expressions": len(expr_wids),
+            "derived": len(derived_wids),
+            "quotes": len(quote_wids),
+            "tatoeba_audio": len(audio_wids),
+            "videos": len(video_wids),
+        },
         "flagged_samples": {k: v[:100] for k, v in flagged.items()},
     }
 
@@ -230,6 +274,18 @@ def main():
         f"- **Bundled JSONs Checked**: {bundled_checked}",
         f"- **API `.enc` Files Checked**: {api_checked}",
         f"- **Critical Core Errors**: {len(critical_errors)}",
+        "",
+        "### Image Gallery Coverage",
+        f"- 0 Images: **{zero_img}** / {total}",
+        f"- 1 Image: **{single_img}** / {total}",
+        f"- 2+ Images: **{multi_img}** / {total}",
+        "",
+        "### Rich Lexical Coverage",
+        f"- Synonyms: **{len(syn_wids)}** / {total}",
+        f"- Antonyms: **{len(ant_wids)}** / {total}",
+        f"- Homophones: **{len(homo_wids)}** / {total}",
+        f"- Expressions: **{len(expr_wids)}** / {total} | Derived: **{len(derived_wids)}** / {total}",
+        f"- Wikiquotes: **{len(quote_wids)}** / {total} | Tatoeba Audio: **{len(audio_wids)}** / {total} | Videos: **{len(video_wids)}** / {total}",
         "",
         "### Flagged Coverage Gaps (Non-Fatal)",
         f"- Missing Example: **{len(flagged['missing_example'])}** / {total}",

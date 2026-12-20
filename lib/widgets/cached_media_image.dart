@@ -49,7 +49,7 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
     }
 
     bool resolved = false;
-    Future.delayed(const Duration(milliseconds: 250), () {
+    Future.delayed(const Duration(milliseconds: 1200), () {
       if (!resolved &&
           mounted &&
           _localFile == null &&
@@ -71,6 +71,27 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
         setState(() => _fallbackUrl = widget.imageUrl);
       }
     }
+  }
+
+  Widget _defaultErrorFallback(
+    BuildContext context,
+    Object error,
+    StackTrace? stackTrace,
+  ) {
+    if (widget.errorBuilder != null) {
+      return widget.errorBuilder!(context, error, stackTrace);
+    }
+    return Container(
+      width: widget.width,
+      height: widget.height,
+      alignment: Alignment.center,
+      color: Colors.white.withValues(alpha: 0.03),
+      child: const Icon(
+        Icons.image_not_supported_outlined,
+        color: Colors.white24,
+        size: 32,
+      ),
+    );
   }
 
   @override
@@ -98,7 +119,7 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
         width: widget.width,
         height: widget.height,
         fit: widget.fit,
-        errorBuilder: widget.errorBuilder,
+        errorBuilder: _defaultErrorFallback,
       );
     } else if (_fallbackUrl != null) {
       return Image.network(
@@ -106,7 +127,7 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
         width: widget.width,
         height: widget.height,
         fit: widget.fit,
-        errorBuilder: widget.errorBuilder,
+        errorBuilder: _defaultErrorFallback,
       );
     } else {
       return SizedBox(

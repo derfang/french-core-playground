@@ -210,10 +210,18 @@ def main():
                 ).fetchall()
             ]
         img_by_sense = {}
+        gallery_imgs = []
+        seen_imgs = set()
         for s_idx_img, img_u in im_rows:
-            if img_u and s_idx_img not in img_by_sense:
-                img_by_sense[s_idx_img] = img_u
-        main_img = img_by_sense.get(0) or (im_rows[0][1] if im_rows else "")
+            clean_u = (img_u or "").strip()
+            if not clean_u:
+                continue
+            if clean_u not in seen_imgs:
+                seen_imgs.add(clean_u)
+                gallery_imgs.append(clean_u)
+            if s_idx_img not in img_by_sense:
+                img_by_sense[s_idx_img] = clean_u
+        main_img = img_by_sense.get(0) or (gallery_imgs[0] if gallery_imgs else "")
         zann_senses = []
         for s_idx_s, s_obj in enumerate(senses_json):
             s_img = img_by_sense.get(s_idx_s)
@@ -249,6 +257,7 @@ def main():
             "Facts": [],
             "Misspellings": "|".join(homophones[:5]),
             "ZannWordImage": main_img,
+            "GalleryImages": gallery_imgs[:6],
         }
 
         payload_str = json.dumps(payload, ensure_ascii=False)

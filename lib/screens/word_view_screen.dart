@@ -272,16 +272,18 @@ class _WordViewScreenState extends State<WordViewScreen>
     if (_wordData == null) return;
 
     // 1. Merge Quotes
-    if (extraData['ZannQuotes'] != null) {
-      final List zannQuotes = extraData['ZannQuotes'] as List;
-      for (var zq in zannQuotes) {
-        final text = zq['Text']?.toString() ?? '';
-        final imageSrc = zq['ImageSrc']?.toString() ?? '';
+    if (extraData['ZannQuotes'] is List) {
+      final zannQuotes = extraData['ZannQuotes'] as List;
+      for (final zq in zannQuotes) {
+        if (zq is! Map) continue;
+        final zqMap = Map<String, dynamic>.from(zq);
+        final text = zqMap['Text']?.toString() ?? '';
+        final imageSrc = zqMap['ImageSrc']?.toString() ?? '';
         if (imageSrc.isNotEmpty) {
-          for (var q in _wordData!.quotes) {
+          for (final q in _wordData!.quotes) {
             if (text.contains(q.text) ||
                 q.text.contains(text) ||
-                q.authorName == zq['Name']) {
+                q.authorName == zqMap['Name']?.toString()) {
               q.imageUrl = imageSrc;
               break;
             }
@@ -291,10 +293,18 @@ class _WordViewScreenState extends State<WordViewScreen>
     }
 
     // 2. Merge Senses & Tips Images
-    final zannSenses = extraData['ZannSenses'] as List?;
+    final rawZannSenses = extraData['ZannSenses'];
+    final List<Map<String, dynamic>> zannSenses = [];
+    if (rawZannSenses is List) {
+      for (final item in rawZannSenses) {
+        if (item is Map) {
+          zannSenses.add(Map<String, dynamic>.from(item));
+        }
+      }
+    }
     String? mainImageUrl = extraData['ZannWordImage']?.toString();
 
-    if (zannSenses != null && zannSenses.isNotEmpty) {
+    if (zannSenses.isNotEmpty) {
       if (mainImageUrl == null || mainImageUrl.isEmpty) {
         mainImageUrl = zannSenses.first['ImageSrc']?.toString();
       }
@@ -302,11 +312,9 @@ class _WordViewScreenState extends State<WordViewScreen>
         _wordData!.imageUrl = mainImageUrl;
       }
 
-      for (var sense in _wordData!.senses) {
-        final zSenseList = zannSenses
-            .cast<Map<String, dynamic>>()
-            .where((s) => s['id'] == sense.id)
-            .toList();
+      for (final sense in _wordData!.senses) {
+        final zSenseList =
+            zannSenses.where((s) => s['id']?.toString() == sense.id).toList();
         if (zSenseList.isNotEmpty) {
           final zSense = zSenseList.first;
           final img = zSense['ImageSrc']?.toString();
@@ -314,11 +322,12 @@ class _WordViewScreenState extends State<WordViewScreen>
             sense.imageUrl = img;
           }
 
-          final zTips = zSense['Tips'] as List?;
-          if (zTips != null) {
-            for (int i = 0; i < sense.tips.length; i++) {
-              if (i < zTips.length) {
-                final tipImg = zTips[i]['imageUrl']?.toString();
+          final zTips = zSense['Tips'];
+          if (zTips is List) {
+            for (int i = 0; i < sense.tips.length && i < zTips.length; i++) {
+              final tipItem = zTips[i];
+              if (tipItem is Map) {
+                final tipImg = tipItem['imageUrl']?.toString();
                 if (tipImg != null && tipImg.isNotEmpty) {
                   sense.tips[i].imageUrl = tipImg;
                 }
@@ -995,29 +1004,14 @@ class _WordViewScreenState extends State<WordViewScreen>
 
     final data = _wordData;
 
-    List<String> availableImages = [];
+    final List<String> availableImages = data?.allImageUrls ?? const [];
     String? displayImageUrl;
-    if (data != null) {
-      if (data.imageUrl != null && data.imageUrl!.isNotEmpty) {
-        availableImages.add(data.imageUrl!);
-      }
-      for (var sense in data.senses) {
-        if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty)
-          availableImages.add(sense.imageUrl!);
-        for (var tip in sense.tips) {
-          if (tip.imageUrl != null && tip.imageUrl!.isNotEmpty)
-            availableImages.add(tip.imageUrl!);
-        }
-      }
-      availableImages = availableImages.toSet().toList();
-
+    if (data != null && availableImages.isNotEmpty) {
       String? preferredUrl = ProgressService().getPreferredImage(widget.wordId);
-      if (availableImages.isNotEmpty) {
-        if (preferredUrl != null && availableImages.contains(preferredUrl)) {
-          displayImageUrl = preferredUrl;
-        } else {
-          displayImageUrl = availableImages.first;
-        }
+      if (preferredUrl != null && availableImages.contains(preferredUrl)) {
+        displayImageUrl = preferredUrl;
+      } else {
+        displayImageUrl = availableImages.first;
       }
     }
 
