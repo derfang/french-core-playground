@@ -65,7 +65,7 @@ def ensure_enrichment_tables(conn: sqlite3.Connection):
 def resolve_gemini_model(api_key: str, override: str) -> str:
     if override.strip():
         return override.strip().removeprefix("models/")
-    # Discover available free-tier Flash/text model on this API key
+    # Discover available Helium / flagship Flash text model on this API key
     try:
         r = requests.get(
             f"{GEMINI_BASE}/models",
@@ -79,17 +79,31 @@ def resolve_gemini_model(api_key: str, override: str) -> str:
                 for m in models
                 if "generateContent" in (m.get("supportedGenerationMethods") or [])
             ]
-            # Prefer Flash-Lite / Flash / Helium text models
-            for needle in ("flash-lite", "helium", "2.5-flash", "flash"):
+            skip_tokens = (
+                "flash-lite",
+                "image",
+                "tts",
+                "audio",
+                "embed",
+                "live",
+                "transcribe",
+                "decision",
+                "robotics",
+                "computer-use",
+                "lyria",
+                "genie",
+                "banana",
+            )
+            for needle in ("helium", "4-hydrogen", "3.8-flash", "3.6-flash", "3-flash", "2.5-flash", "flash"):
                 for name in supported:
                     low = name.lower()
-                    if needle in low and "image" not in low and "tts" not in low and "audio" not in low and "embed" not in low:
+                    if needle in low and not any(tok in low for tok in skip_tokens):
                         return name
-            if supported:
-                return supported[0]
+            # Print available names for visibility if no preferred match found
+            print(f"  Available Gemini text models: {supported[:20]}")
     except Exception:
         pass
-    return "gemini-2.5-flash"
+    return "gemini-helium"
 
 
 def strip_json_fences(text: str) -> str:
@@ -98,6 +112,16 @@ def strip_json_fences(text: str) -> str:
         t = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", t)
         t = re.sub(r"\s*```$", "", t)
     return t.strip()
+
+
+def parse_json_array_resilient(raw_text: str):
+    cleaned = strip_json_fences(raw_text)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        # Repair stray unescaped backslashes (e.g., French \' escapes inside JSON strings)
+        repaired = re.sub(r'\\(?![\"\\/bfnrtu])', "", cleaned)
+        return json.loads(repaired)
 
 
 def build_prompt(batch: list[tuple]) -> str:
@@ -239,10 +263,12 @@ def main():
     ensure_enrichment_tables(conn)
     cur = conn.cursor()
 
+    source_tag = "gemini_helium"
     done_ids = {
         r[0]
         for r in cur.execute(
-            "SELECT word_id FROM word_enrichment_attempts WHERE source = 'gemini_bilingual' AND status = 'ok'"
+            "SELECT word_id FROM word_enrichment_attempts WHERE source = ? AND status = 'ok'",
+            (source_tag,),
         )
     }
 
@@ -305,7 +331,7 @@ def main():
             continue
 
         try:
-            parsed = json.loads(strip_json_fences(raw_text))
+            parsed = parse_json_array_resilient(raw_text)
             if not isinstance(parsed, list):
                 raise ValueError("Expected JSON array")
         except Exception as e:
@@ -340,23 +366,8 @@ def main():
             ).fetchone()
 
             if existing:
-                # Merge cleanly without wiping existing open-data facts/proverbs/collocations
-                def _merge_list(old_raw: str, new_items: list[str], cap: int) -> str:
-                    try:
-                        old_list = json.loads(old_raw) if old_raw else []
-                        if not isinstance(old_list, list):
-                            old_list = []
-                    except Exception:
-                        old_list = []
-                    seen = {str(x).strip().lower() for x in old_list}
-                    for x in new_items:
-                        if x.lower() not in seen:
-                            old_list.append(x)
-                            seen.add(x.lower())
-                        if len(old_list) >= cap:
-                            break
-                    return json.dumps(old_list, ensure_ascii=False)
-
+                # Replace earlier Flash-Lite outputs with Gemini Helium results when non-empty,
+                # preserving any open-data fallback fields only if Helium returned empty.
                 cur.execute(
                     """
                     UPDATE word_enrichment
@@ -366,10 +377,10 @@ def main():
                     """,
                     (
                         usage or existing[0],
-                        _merge_list(existing[1], collocs, 8),
-                        _merge_list(existing[2], comps, 4),
-                        _merge_list(existing[3], wisdom, 4),
-                        _merge_list(existing[4], facts, 4),
+                        json.dumps(collocs, ensure_ascii=False) if collocs else existing[1],
+                        json.dumps(comps, ensure_ascii=False) if comps else existing[2],
+                        json.dumps(wisdom, ensure_ascii=False) if wisdom else existing[3],
+                        json.dumps(facts, ensure_ascii=False) if facts else existing[4],
                         json.dumps(tips, ensure_ascii=False) if tips else existing[5],
                         en_gloss or existing[6],
                         missing_ex or existing[7],
@@ -402,10 +413,10 @@ def main():
             cur.execute(
                 """
                 INSERT INTO word_enrichment_attempts (word_id, source, status, tried_at)
-                VALUES (?, 'gemini_bilingual', 'ok', ?)
+                VALUES (?, ?, 'ok', ?)
                 ON CONFLICT(word_id, source) DO UPDATE SET status='ok', tried_at=excluded.tried_at
                 """,
-                (wid, now_ts),
+                (wid, source_tag, now_ts),
             )
             batch_ok += 1
             enriched += 1

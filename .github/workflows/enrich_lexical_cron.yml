@@ -58,7 +58,7 @@ jobs:
             --batch-size 40 \
             --delay 0.8
 
-      - name: Phase B — Free-Tier Gemini Bilingual Enrichment (All Words, Highest Rank First)
+      - name: Phase B — Free-Tier Gemini Helium Bilingual Enrichment (All Words, Rank ASC)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
