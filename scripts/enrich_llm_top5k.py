@@ -223,7 +223,7 @@ def sanitize_tips(val) -> list[dict]:
 def main():
     parser = argparse.ArgumentParser(description="Free-tier Gemini bilingual enrichment for Top 5k words.")
     parser.add_argument("--db", default=DB_PATH)
-    parser.add_argument("--max-rank", type=int, default=5000)
+    parser.add_argument("--max-rank", type=int, default=0, help="0 = all words ordered by rank ASC")
     parser.add_argument("--batch-size", type=int, default=30)
     parser.add_argument("--max-requests", type=int, default=18)
     parser.add_argument("--delay", type=float, default=13.0)
@@ -246,21 +246,33 @@ def main():
         )
     }
 
-    rows = cur.execute(
-        """
-        SELECT w.id, w.lemma, w.badge, w.short_meaning,
-               (EXISTS(SELECT 1 FROM word_senses s WHERE s.word_id = w.id AND length(trim(coalesce(s.best_example, ''))) > 0)
-                OR EXISTS(SELECT 1 FROM word_audio_sentences a WHERE a.word_id = w.id)) AS has_ex
-        FROM words w
-        WHERE w.rank <= ?
-        ORDER BY w.rank ASC
-        """,
-        (args.max_rank,),
-    ).fetchall()
+    if args.max_rank and args.max_rank > 0:
+        rows = cur.execute(
+            """
+            SELECT w.id, w.lemma, w.badge, w.short_meaning,
+                   (EXISTS(SELECT 1 FROM word_senses s WHERE s.word_id = w.id AND length(trim(coalesce(s.best_example, ''))) > 0)
+                    OR EXISTS(SELECT 1 FROM word_audio_sentences a WHERE a.word_id = w.id)) AS has_ex
+            FROM words w
+            WHERE w.rank <= ?
+            ORDER BY w.rank ASC
+            """,
+            (args.max_rank,),
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            """
+            SELECT w.id, w.lemma, w.badge, w.short_meaning,
+                   (EXISTS(SELECT 1 FROM word_senses s WHERE s.word_id = w.id AND length(trim(coalesce(s.best_example, ''))) > 0)
+                    OR EXISTS(SELECT 1 FROM word_audio_sentences a WHERE a.word_id = w.id)) AS has_ex
+            FROM words w
+            ORDER BY w.rank ASC
+            """
+        ).fetchall()
 
     pending = [r for r in rows if r[0] not in done_ids]
     if not pending:
-        print(f"All Top {args.max_rank} words already enriched by Gemini!")
+        label = f"Top {args.max_rank}" if args.max_rank and args.max_rank > 0 else "all"
+        print(f"All {label} words already enriched by Gemini!")
         conn.close()
         return
 

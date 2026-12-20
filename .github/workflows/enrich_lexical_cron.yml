@@ -58,13 +58,13 @@ jobs:
             --batch-size 40 \
             --delay 0.8
 
-      - name: Phase B — Free-Tier Gemini Bilingual Enrichment (Top 5,000)
+      - name: Phase B — Free-Tier Gemini Bilingual Enrichment (All Words, Highest Rank First)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: |
           python scripts/enrich_llm_top5k.py \
-            --max-rank 5000 \
+            --max-rank 0 \
             --batch-size "${{ inputs.gemini_batch_size || '30' }}" \
             --max-requests "${{ inputs.gemini_max_requests || '18' }}" \
             --delay 13.0

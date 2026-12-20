@@ -60,9 +60,9 @@ jobs:
             --images-per-word 4 \
             --delay 1.8
 
-      - name: Generate Zero-Cost Concept Cards for Remaining Top 5,000 Gaps
+      - name: Generate Zero-Cost Concept Cards for Remaining Gaps (Highest Rank First)
         run: |
-          python scripts/generate_concept_cards.py --max-rank 5000 --limit 1500
+          python scripts/generate_concept_cards.py --max-rank 0 --limit 1500
 
       - name: Mirror New Images Encrypted to Hugging Face
         env:

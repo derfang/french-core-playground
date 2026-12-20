@@ -130,7 +130,7 @@ def main():
     parser = argparse.ArgumentParser(description="Generate zero-cost concept cards for missing Top 5k images.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--out-dir", default=OUT_DIR)
-    parser.add_argument("--max-rank", type=int, default=5000)
+    parser.add_argument("--max-rank", type=int, default=0, help="0 = all words ordered by rank ASC")
     parser.add_argument("--limit", type=int, default=1500, help="Max cards to generate per run")
     args = parser.parse_args()
 
@@ -158,16 +158,26 @@ def main():
         )
     }
 
-    rows = cur.execute(
-        """
-        SELECT id, lemma, badge, ipa, short_meaning, primary_pos_fr, gender, rank
-        FROM words
-        WHERE rank <= ?
-          AND primary_pos_fr IN ('nom', 'verbe', 'adjectif', 'adverbe')
-        ORDER BY rank ASC
-        """,
-        (args.max_rank,),
-    ).fetchall()
+    if args.max_rank and args.max_rank > 0:
+        rows = cur.execute(
+            """
+            SELECT id, lemma, badge, ipa, short_meaning, primary_pos_fr, gender, rank
+            FROM words
+            WHERE rank <= ?
+              AND primary_pos_fr IN ('nom', 'verbe', 'adjectif', 'adverbe')
+            ORDER BY rank ASC
+            """,
+            (args.max_rank,),
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            """
+            SELECT id, lemma, badge, ipa, short_meaning, primary_pos_fr, gender, rank
+            FROM words
+            WHERE primary_pos_fr IN ('nom', 'verbe', 'adjectif', 'adverbe')
+            ORDER BY rank ASC
+            """
+        ).fetchall()
 
     generated = 0
     for wid, lemma, badge, ipa, short_m, pos_fr, gender, rank in rows:
