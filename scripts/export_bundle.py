@@ -76,6 +76,30 @@ def main():
     words_without_examples = 0
     total_senses_exported = 0
 
+    has_enrichment_table = bool(
+        cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_enrichment'"
+        ).fetchone()
+    )
+    enrichment_by_word = {}
+    if has_enrichment_table:
+        for row in cur.execute(
+            """
+            SELECT word_id, usage, collocations_json, comparisons_json,
+                   wisdom_json, facts_json, tips_json, missing_example
+            FROM word_enrichment
+            """
+        ):
+            enrichment_by_word[row[0]] = {
+                "usage": row[1] or "",
+                "collocations": json.loads(row[2]) if row[2] else [],
+                "comparisons": json.loads(row[3]) if row[3] else [],
+                "wisdom": json.loads(row[4]) if row[4] else [],
+                "facts": json.loads(row[5]) if row[5] else [],
+                "tips": json.loads(row[6]) if row[6] else [],
+                "missing_example": row[7] or "",
+            }
+
     for wid, lemma, folded, rank, p_pos, p_pos_fr, gender, badge, ipa, short_m in words:
         dict_entries.append(
             {
@@ -132,12 +156,23 @@ def main():
             (wid,),
         ).fetchall()
 
+        enr = enrichment_by_word.get(wid) or {}
+        tips_by_sense = {}
+        for t in enr.get("tips") or []:
+            if isinstance(t, dict):
+                s_i = int(t.get("sense_index", 0) or 0)
+                t_line = f"{t.get('title', '').strip()}|{t.get('desc', '').strip()}|{t.get('example', '').strip()}"
+                if t_line.replace("|", "").strip():
+                    tips_by_sense.setdefault(s_i, []).append(t_line)
+
         senses_json = []
         has_any_example = False
         for s_idx, pos_fr, g, defn, exs_str, best_ex, reg, dom, region, s_syns, s_ants in senses_rows:
             ex_text = best_ex or ""
             if not ex_text and audio_rows and s_idx == 0:
                 ex_text = audio_rows[0][1]
+            if not ex_text and s_idx == 0 and enr.get("missing_example"):
+                ex_text = enr["missing_example"]
             if ex_text:
                 has_any_example = True
 
@@ -163,7 +198,7 @@ def main():
                     "sy": ", ".join(sy_list[:8]),
                     "op": ", ".join(op_list[:8]),
                     "re": reg or "",
-                    "tp": "",
+                    "tp": "\r\n".join(tips_by_sense.get(s_idx, [])),
                     "cl": [],
                 }
             )
@@ -194,11 +229,18 @@ def main():
             for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
         ]
 
-        # Images (main + per-sense ZannSenses)
+        # Images (main + per-sense ZannSenses, preferring real stock photos before concept cards)
         cols_img = {r[1] for r in cur.execute("PRAGMA table_info(word_images)").fetchall()}
         if "sense_index" in cols_img:
             im_rows = cur.execute(
-                "SELECT coalesce(sense_index, 0), original_url FROM word_images WHERE word_id = ? ORDER BY sense_index ASC, id ASC",
+                """
+                SELECT coalesce(sense_index, 0), original_url
+                FROM word_images
+                WHERE word_id = ?
+                ORDER BY CASE WHEN source = 'concept_card' THEN 1 ELSE 0 END ASC,
+                         sense_index ASC,
+                         id ASC
+                """,
                 (wid,),
             ).fetchall()
         else:
@@ -242,7 +284,7 @@ def main():
             "Word": lemma,
             "Badge": badge,
             "Ipa": ipa,
-            "Usage": "",
+            "Usage": enr.get("usage", ""),
             "Senses": senses_json,
             "ZannSenses": zann_senses,
             "Phrases": phrases_json,
@@ -251,10 +293,10 @@ def main():
             "ZannQuotes": zann_quotes,
             "Videos": videos_str_list,
             "AudioSentences": audio_sentences_json,
-            "Collocations": [],
-            "Comparisons": [],
-            "Wisdom": [],
-            "Facts": [],
+            "Collocations": enr.get("collocations", []),
+            "Comparisons": enr.get("comparisons", []),
+            "Wisdom": enr.get("wisdom", []),
+            "Facts": enr.get("facts", []),
             "Misspellings": "|".join(homophones[:5]),
             "ZannWordImage": main_img,
             "GalleryImages": gallery_imgs[:6],

@@ -92,6 +92,45 @@ def main():
     multi_image_wids = {wid_img for wid_img, cnt_img in image_counts.items() if cnt_img >= 2}
     quote_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_quotes")}
     video_wids = {r[0] for r in cur.execute("SELECT DISTINCT word_id FROM word_videos")}
+    concept_only_wids = set()
+    stock_wids = {
+        r[0]
+        for r in cur.execute(
+            "SELECT DISTINCT word_id FROM word_images WHERE length(trim(coalesce(original_url, ''))) > 0 AND coalesce(source, '') != 'concept_card'"
+        )
+    }
+    concept_all_wids = {
+        r[0]
+        for r in cur.execute(
+            "SELECT DISTINCT word_id FROM word_images WHERE source = 'concept_card'"
+        )
+    }
+    concept_only_wids = concept_all_wids - stock_wids
+
+    top5k_ids = {r[0] for r in cur.execute("SELECT id FROM words WHERE rank <= 5000")}
+
+    enr_usage = set()
+    enr_colloc = set()
+    enr_comp = set()
+    enr_wisdom = set()
+    enr_facts = set()
+    enr_tips = set()
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_enrichment'").fetchone():
+        for ew, eu, ec, ecmp, ewis, ef, et in cur.execute(
+            "SELECT word_id, usage, collocations_json, comparisons_json, wisdom_json, facts_json, tips_json FROM word_enrichment"
+        ):
+            if eu and eu.strip():
+                enr_usage.add(ew)
+            if ec and len(ec.strip()) > 2:
+                enr_colloc.add(ew)
+            if ecmp and len(ecmp.strip()) > 2:
+                enr_comp.add(ew)
+            if ewis and len(ewis.strip()) > 2:
+                enr_wisdom.add(ew)
+            if ef and len(ef.strip()) > 2:
+                enr_facts.add(ew)
+            if et and len(et.strip()) > 2:
+                enr_tips.add(ew)
 
     syn_wids = set()
     ant_wids = set()
@@ -249,6 +288,8 @@ def main():
             "0_images": zero_img,
             "1_image": single_img,
             "2_plus_images": multi_img,
+            "stock_or_wiki_words": len(stock_wids),
+            "concept_card_only_words": len(concept_only_wids),
         },
         "field_coverage": {
             "synonyms": len(syn_wids),
@@ -259,6 +300,24 @@ def main():
             "quotes": len(quote_wids),
             "tatoeba_audio": len(audio_wids),
             "videos": len(video_wids),
+            "usage": len(enr_usage),
+            "collocations": len(enr_colloc),
+            "comparisons": len(enr_comp),
+            "wisdom": len(enr_wisdom),
+            "facts": len(enr_facts),
+            "tips": len(enr_tips),
+        },
+        "top5k_coverage": {
+            "total": len(top5k_ids),
+            "with_any_image": len(image_wids & top5k_ids),
+            "with_stock_image": len(stock_wids & top5k_ids),
+            "with_concept_only": len(concept_only_wids & top5k_ids),
+            "usage": len(enr_usage & top5k_ids),
+            "collocations": len(enr_colloc & top5k_ids),
+            "comparisons": len(enr_comp & top5k_ids),
+            "wisdom": len(enr_wisdom & top5k_ids),
+            "facts": len(enr_facts & top5k_ids),
+            "tips": len(enr_tips & top5k_ids),
         },
         "flagged_samples": {k: v[:100] for k, v in flagged.items()},
     }
@@ -279,13 +338,20 @@ def main():
         f"- 0 Images: **{zero_img}** / {total}",
         f"- 1 Image: **{single_img}** / {total}",
         f"- 2+ Images: **{multi_img}** / {total}",
+        f"- Stock/Wiki Photos: **{len(stock_wids)}** | Concept-Card-Only: **{len(concept_only_wids)}**",
         "",
-        "### Rich Lexical Coverage",
+        "### Top 5,000 Core Enrichment",
+        f"- Images: **{len(image_wids & top5k_ids)}** / {len(top5k_ids)} (`{len(stock_wids & top5k_ids)}` photo, `{len(concept_only_wids & top5k_ids)}` concept card)",
+        f"- Usage: **{len(enr_usage & top5k_ids)}** | Collocations: **{len(enr_colloc & top5k_ids)}** | Comparisons: **{len(enr_comp & top5k_ids)}**",
+        f"- Wisdom: **{len(enr_wisdom & top5k_ids)}** | Facts: **{len(enr_facts & top5k_ids)}** | Tips: **{len(enr_tips & top5k_ids)}**",
+        "",
+        "### Rich Lexical Coverage (All 21k)",
         f"- Synonyms: **{len(syn_wids)}** / {total}",
         f"- Antonyms: **{len(ant_wids)}** / {total}",
         f"- Homophones: **{len(homo_wids)}** / {total}",
         f"- Expressions: **{len(expr_wids)}** / {total} | Derived: **{len(derived_wids)}** / {total}",
         f"- Wikiquotes: **{len(quote_wids)}** / {total} | Tatoeba Audio: **{len(audio_wids)}** / {total} | Videos: **{len(video_wids)}** / {total}",
+        f"- Usage: **{len(enr_usage)}** | Collocations: **{len(enr_colloc)}** | Comparisons: **{len(enr_comp)}** | Wisdom: **{len(enr_wisdom)}** | Facts: **{len(enr_facts)}** | Tips: **{len(enr_tips)}**",
         "",
         "### Flagged Coverage Gaps (Non-Fatal)",
         f"- Missing Example: **{len(flagged['missing_example'])}** / {total}",

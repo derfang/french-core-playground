@@ -75,6 +75,23 @@ def encrypt_bytes_aes_cbc(raw: bytes, key_b64: str, iv_b64: str) -> bytes:
 
 def download_and_encrypt(item, out_root: str, key_b64: str, iv_b64: str, session: requests.Session):
     url, relpath = item
+    # If this is a locally generated concept card PNG, encrypt directly from disk!
+    seg = unquote(posixpath.basename(urlparse(url).path)).strip()
+    local_card = os.path.join("data_cache", "concept_cards", seg)
+    if seg.startswith("concept_") and os.path.exists(local_card):
+        try:
+            with open(local_card, "rb") as lf:
+                raw = lf.read()
+            if not is_valid_image_bytes(raw):
+                return ("skip", url, "invalid local concept card")
+            enc = encrypt_bytes_aes_cbc(raw, key_b64, iv_b64)
+            dest = os.path.join(out_root, relpath)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(enc)
+            return ("ok", url, len(enc))
+        except Exception:
+            return ("err", url, "failed encrypting local concept card")
     for attempt in range(3):
         try:
             r = session.get(url, headers=HEADERS, timeout=20)

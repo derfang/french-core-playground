@@ -37,7 +37,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install requests cryptography huggingface_hub
+          pip install requests cryptography huggingface_hub pillow
 
       - name: Download master_fr.db from database-latest Release
         env:
@@ -46,16 +46,23 @@ jobs:
           mkdir -p data_cache
           gh release download database-latest --pattern "master_fr.db" --dir data_cache
 
-      - name: Enrich Multi-Sense Photos via Pixabay (Gentle Rate Limit)
+      - name: Enrich Multi-Sense Photos via Pixabay, Unsplash, Pexels & Commons
         env:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PIXABAY_API_KEYS: ${{ secrets.PIXABAY_API_KEYS }}
+          UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
           python scripts/ingest_stock_images.py \
             --stock-limit "${{ inputs.stock_limit || '600' }}" \
             --max-requests "${{ inputs.max_requests || '1100' }}" \
+            --unsplash-max 45 \
             --images-per-word 4 \
             --delay 1.8
+
+      - name: Generate Zero-Cost Concept Cards for Remaining Top 5,000 Gaps
+        run: |
+          python scripts/generate_concept_cards.py --max-rank 5000 --limit 1500
 
       - name: Mirror New Images Encrypted to Hugging Face
         env:

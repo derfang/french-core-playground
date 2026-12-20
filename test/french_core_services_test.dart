@@ -226,5 +226,38 @@ void main() {
       ps.resetForTesting();
       expect(ps.stepIntervals[12.clamp(0, ps.stepIntervals.length - 1)], const Duration(days: 365));
     });
+
+    test('WordData parses bilingual Usage, Collocations, Comparisons, Wisdom, Facts, and Tips', () {
+      final enriched = <String, dynamic>{
+        'Word': 'savoir',
+        'Badge': 'v.',
+        'Ipa': 'sa.vwaʁ',
+        'Usage': 'Suivi d\'un infinitif ou d\'une proposition (to know a fact / how to).',
+        'Senses': [
+          {
+            'id': 's1',
+            'de': 'Connaître un fait ou une technique',
+            'ex': 'Je sais nager.',
+            'ty': 'verbe',
+            'tp': 'Genre & Trap|Verbe irrégulier (je sais, nous savons, je saurai)|Tu sais parler français.',
+          },
+        ],
+        'Collocations': ['savoir faire', 'à savoir'],
+        'Comparisons': ['connaître|connaître s\'utilise avec une personne ou un lieu (to be familiar with)'],
+        'Wisdom': ['Savoir, c\'est pouvoir. — Knowledge is power.'],
+        'Facts': ['Du latin sapere (avoir du goût, être sage).'],
+      };
+
+      final data = WordData.fromJson(12, enriched);
+      expect(data.usage, contains('to know a fact'));
+      expect(data.collocations, ['savoir faire', 'à savoir']);
+      expect(data.comparisons.length, 1);
+      expect(data.comparisons.first.word, 'connaître');
+      expect(data.wisdom.first, contains('Knowledge is power'));
+      expect(data.facts.first, contains('sapere'));
+      expect(data.senses.first.tips.length, 1);
+      expect(data.senses.first.tips.first.title, 'Genre & Trap');
+      expect(data.senses.first.tips.first.example, 'Tu sais parler français.');
+    });
   });
 }

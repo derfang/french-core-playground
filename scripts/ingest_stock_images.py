@@ -151,6 +151,58 @@ def fetch_commons_photo(lemma: str) -> str:
     return ""
 
 
+def fetch_unsplash_hits(query: str, access_key: str, per_page: int = 4) -> list[str]:
+    try:
+        r = requests.get(
+            "https://api.unsplash.com/search/photos",
+            headers={**HEADERS, "Authorization": f"Client-ID {access_key}"},
+            params={
+                "query": query,
+                "per_page": per_page,
+                "content_filter": "high",
+            },
+            timeout=15,
+        )
+        if r.status_code == 429:
+            print("  Unsplash 429 rate limit hit; skipping remaining Unsplash calls this run.")
+            return ["__RATE_LIMIT__"]
+        if r.status_code == 200:
+            results = r.json().get("results") or []
+            urls = []
+            for item in results:
+                u = (item.get("urls") or {}).get("small") or (item.get("urls") or {}).get("regular") or ""
+                if u:
+                    urls.append(u)
+            return urls
+    except Exception:
+        pass
+    return []
+
+
+def fetch_pexels_hits(query: str, api_key: str, per_page: int = 4) -> list[str]:
+    try:
+        r = requests.get(
+            "https://api.pexels.com/v1/search",
+            headers={**HEADERS, "Authorization": api_key},
+            params={"query": query, "per_page": per_page},
+            timeout=15,
+        )
+        if r.status_code == 429:
+            print("  Pexels 429 rate limit hit; skipping remaining Pexels calls this run.")
+            return ["__RATE_LIMIT__"]
+        if r.status_code == 200:
+            photos = r.json().get("photos") or []
+            urls = []
+            for p in photos:
+                u = (p.get("src") or {}).get("medium") or (p.get("src") or {}).get("small") or ""
+                if u:
+                    urls.append(u)
+            return urls
+    except Exception:
+        pass
+    return []
+
+
 def get_pixabay_keys() -> list[str]:
     keys = []
     multi = (os.environ.get("PIXABAY_API_KEYS") or "").strip()
@@ -173,12 +225,27 @@ def main():
     parser.add_argument("--retry-after-days", type=int, default=30, help="Skip recently empty searches for N days")
     parser.add_argument("--retry-empty", action="store_true", help="Ignore cached empty attempts")
     parser.add_argument("--delay", type=float, default=1.8, help="Seconds between Pixabay calls")
+    parser.add_argument("--unsplash-max", type=int, default=45, help="Max Unsplash demo requests per run")
+    parser.add_argument("--pexels-max", type=int, default=150, help="Max Pexels requests per run")
     args = parser.parse_args()
 
     pixabay_keys = get_pixabay_keys()
+    unsplash_key = (os.environ.get("UNSPLASH_ACCESS_KEY") or "").strip()
+    pexels_key = (os.environ.get("PEXELS_API_KEY") or "").strip()
     conn = sqlite3.connect(args.db)
     ensure_tables(conn)
     cur = conn.cursor()
+
+    # Load optional English visual glosses from word_enrichment (if table exists)
+    en_gloss_by_word = {}
+    has_enr = cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_enrichment'"
+    ).fetchone()
+    if has_enr:
+        for wid_g, gloss in cur.execute(
+            "SELECT word_id, en_gloss FROM word_enrichment WHERE length(trim(coalesce(en_gloss, ''))) > 0"
+        ):
+            en_gloss_by_word[wid_g] = gloss.strip()
 
     now_ts = int(time.time())
     cutoff_ts = now_ts - max(1, args.retry_after_days) * 86400
@@ -205,6 +272,10 @@ def main():
 
     added = 0
     requests_made = 0
+    unsplash_reqs = 0
+    unsplash_blocked = False
+    pexels_reqs = 0
+    pexels_blocked = False
     skipped_recent = 0
 
     def record_attempt(wid: int, s_idx: int, status: str):
@@ -305,8 +376,50 @@ def main():
                     if commons_url and commons_url not in used_urls:
                         chosen = commons_url
 
+                # Optional English gloss fallback via Pixabay/Unsplash/Pexels
+                en_gloss = en_gloss_by_word.get(wid, "")
+                if not chosen and en_gloss and requests_made < args.max_requests:
+                    key_en = pixabay_keys[requests_made % len(pixabay_keys)]
+                    en_hits = fetch_pixabay_hits(en_gloss, key_en, per_page=6, image_type="all")
+                    requests_made += 1
+                    time.sleep(args.delay)
+                    for u in en_hits:
+                        if u not in fallback_pool:
+                            fallback_pool.append(u)
+                    chosen = next((u for u in en_hits if u not in used_urls), None)
+
+                query_backup = en_gloss or lem
+                if not chosen and unsplash_key and not unsplash_blocked and unsplash_reqs < args.unsplash_max:
+                    u_hits = fetch_unsplash_hits(query_backup, unsplash_key, per_page=4)
+                    unsplash_reqs += 1
+                    if u_hits == ["__RATE_LIMIT__"]:
+                        unsplash_blocked = True
+                    else:
+                        for u in u_hits:
+                            if u not in fallback_pool:
+                                fallback_pool.append(u)
+                        chosen = next((u for u in u_hits if u not in used_urls), None)
+
+                if not chosen and pexels_key and not pexels_blocked and pexels_reqs < args.pexels_max:
+                    p_hits = fetch_pexels_hits(query_backup, pexels_key, per_page=4)
+                    pexels_reqs += 1
+                    if p_hits == ["__RATE_LIMIT__"]:
+                        pexels_blocked = True
+                    else:
+                        for u in p_hits:
+                            if u not in fallback_pool:
+                                fallback_pool.append(u)
+                        chosen = next((u for u in p_hits if u not in used_urls), None)
+
                 if chosen:
-                    src_label = "commons_search" if "wikimedia.org" in chosen else "pixabay"
+                    if "wikimedia.org" in chosen:
+                        src_label = "commons_search"
+                    elif "unsplash.com" in chosen:
+                        src_label = "unsplash"
+                    elif "pexels.com" in chosen:
+                        src_label = "pexels"
+                    else:
+                        src_label = "pixabay"
                     cur.execute(
                         "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, ?, ?, ?)",
                         (wid, int(s_idx), chosen, src_label),
