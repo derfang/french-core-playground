@@ -236,16 +236,36 @@ def main():
     ensure_tables(conn)
     cur = conn.cursor()
 
-    # Load optional English visual glosses from word_enrichment (if table exists)
+    # Load optional English visual glosses (word-level + per-sense) from word_enrichment
     en_gloss_by_word = {}
+    sense_glosses_by_word = {}
     has_enr = cur.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_enrichment'"
     ).fetchone()
     if has_enr:
-        for wid_g, gloss in cur.execute(
-            "SELECT word_id, en_gloss FROM word_enrichment WHERE length(trim(coalesce(en_gloss, ''))) > 0"
-        ):
-            en_gloss_by_word[wid_g] = gloss.strip()
+        enr_cols = {r[1] for r in cur.execute("PRAGMA table_info(word_enrichment)").fetchall()}
+        if "sense_glosses_json" in enr_cols:
+            for wid_g, gloss, sg_raw in cur.execute(
+                "SELECT word_id, en_gloss, sense_glosses_json FROM word_enrichment"
+            ):
+                if gloss and gloss.strip():
+                    en_gloss_by_word[wid_g] = gloss.strip()
+                if sg_raw and len(sg_raw.strip()) > 2:
+                    try:
+                        parsed_sg = json.loads(sg_raw)
+                        if isinstance(parsed_sg, dict):
+                            sense_glosses_by_word[wid_g] = {
+                                str(k): str(v).strip()
+                                for k, v in parsed_sg.items()
+                                if str(v).strip()
+                            }
+                    except Exception:
+                        pass
+        else:
+            for wid_g, gloss in cur.execute(
+                "SELECT word_id, en_gloss FROM word_enrichment WHERE length(trim(coalesce(en_gloss, ''))) > 0"
+            ):
+                en_gloss_by_word[wid_g] = gloss.strip()
 
     now_ts = int(time.time())
     cutoff_ts = now_ts - max(1, args.retry_after_days) * 86400
@@ -376,8 +396,8 @@ def main():
                     if commons_url and commons_url not in used_urls:
                         chosen = commons_url
 
-                # Optional English gloss fallback via Pixabay/Unsplash/Pexels
-                en_gloss = en_gloss_by_word.get(wid, "")
+                # Optional sense-specific or word-level English gloss fallback via Pixabay/Unsplash/Pexels
+                en_gloss = (sense_glosses_by_word.get(wid) or {}).get(str(s_idx)) or en_gloss_by_word.get(wid, "")
                 if not chosen and en_gloss and requests_made < args.max_requests:
                     key_en = pixabay_keys[requests_made % len(pixabay_keys)]
                     en_hits = fetch_pixabay_hits(en_gloss, key_en, per_page=6, image_type="all")

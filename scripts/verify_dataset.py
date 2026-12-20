@@ -115,10 +115,18 @@ def main():
     enr_wisdom = set()
     enr_facts = set()
     enr_tips = set()
+    enr_en_meaning = set()
+    enr_compounds = set()
+    enr_phrases = set()
     if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='word_enrichment'").fetchone():
-        for ew, eu, ec, ecmp, ewis, ef, et in cur.execute(
-            "SELECT word_id, usage, collocations_json, comparisons_json, wisdom_json, facts_json, tips_json FROM word_enrichment"
-        ):
+        enr_cols = {r[1] for r in cur.execute("PRAGMA table_info(word_enrichment)").fetchall()}
+        has_ext = all(c in enr_cols for c in ("en_meaning", "compounds_json", "phrases_json"))
+        q_sql = (
+            "SELECT word_id, usage, collocations_json, comparisons_json, wisdom_json, facts_json, tips_json, en_meaning, compounds_json, phrases_json FROM word_enrichment"
+            if has_ext
+            else "SELECT word_id, usage, collocations_json, comparisons_json, wisdom_json, facts_json, tips_json, '', '[]', '[]' FROM word_enrichment"
+        )
+        for ew, eu, ec, ecmp, ewis, ef, et, e_en, e_cpd, e_phr in cur.execute(q_sql):
             if eu and eu.strip():
                 enr_usage.add(ew)
             if ec and len(ec.strip()) > 2:
@@ -131,6 +139,12 @@ def main():
                 enr_facts.add(ew)
             if et and len(et.strip()) > 2:
                 enr_tips.add(ew)
+            if e_en and e_en.strip():
+                enr_en_meaning.add(ew)
+            if e_cpd and len(e_cpd.strip()) > 2:
+                enr_compounds.add(ew)
+            if e_phr and len(e_phr.strip()) > 2:
+                enr_phrases.add(ew)
 
     syn_wids = set()
     ant_wids = set()
@@ -306,6 +320,9 @@ def main():
             "wisdom": len(enr_wisdom),
             "facts": len(enr_facts),
             "tips": len(enr_tips),
+            "en_meaning": len(enr_en_meaning),
+            "compounds": len(enr_compounds),
+            "enriched_phrases": len(enr_phrases),
         },
         "top5k_coverage": {
             "total": len(top5k_ids),
@@ -318,6 +335,8 @@ def main():
             "wisdom": len(enr_wisdom & top5k_ids),
             "facts": len(enr_facts & top5k_ids),
             "tips": len(enr_tips & top5k_ids),
+            "en_meaning": len(enr_en_meaning & top5k_ids),
+            "compounds": len(enr_compounds & top5k_ids),
         },
         "flagged_samples": {k: v[:100] for k, v in flagged.items()},
     }
@@ -344,6 +363,7 @@ def main():
         f"- Images: **{len(image_wids & top5k_ids)}** / {len(top5k_ids)} (`{len(stock_wids & top5k_ids)}` photo, `{len(concept_only_wids & top5k_ids)}` concept card)",
         f"- Usage: **{len(enr_usage & top5k_ids)}** | Collocations: **{len(enr_colloc & top5k_ids)}** | Comparisons: **{len(enr_comp & top5k_ids)}**",
         f"- Wisdom: **{len(enr_wisdom & top5k_ids)}** | Facts: **{len(enr_facts & top5k_ids)}** | Tips: **{len(enr_tips & top5k_ids)}**",
+        f"- English Meaning: **{len(enr_en_meaning & top5k_ids)}** | Compounds: **{len(enr_compounds & top5k_ids)}**",
         "",
         "### Rich Lexical Coverage (All 21k)",
         f"- Synonyms: **{len(syn_wids)}** / {total}",

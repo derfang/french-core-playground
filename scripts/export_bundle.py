@@ -83,22 +83,49 @@ def main():
     )
     enrichment_by_word = {}
     if has_enrichment_table:
-        for row in cur.execute(
-            """
-            SELECT word_id, usage, collocations_json, comparisons_json,
-                   wisdom_json, facts_json, tips_json, missing_example
-            FROM word_enrichment
-            """
-        ):
-            enrichment_by_word[row[0]] = {
-                "usage": row[1] or "",
-                "collocations": json.loads(row[2]) if row[2] else [],
-                "comparisons": json.loads(row[3]) if row[3] else [],
-                "wisdom": json.loads(row[4]) if row[4] else [],
-                "facts": json.loads(row[5]) if row[5] else [],
-                "tips": json.loads(row[6]) if row[6] else [],
-                "missing_example": row[7] or "",
-            }
+        enr_cols = {r[1] for r in cur.execute("PRAGMA table_info(word_enrichment)").fetchall()}
+        has_ext = all(c in enr_cols for c in ("en_meaning", "compounds_json", "phrases_json"))
+        if has_ext:
+            for row in cur.execute(
+                """
+                SELECT word_id, usage, collocations_json, comparisons_json,
+                       wisdom_json, facts_json, tips_json, missing_example,
+                       en_meaning, compounds_json, phrases_json
+                FROM word_enrichment
+                """
+            ):
+                enrichment_by_word[row[0]] = {
+                    "usage": row[1] or "",
+                    "collocations": json.loads(row[2]) if row[2] else [],
+                    "comparisons": json.loads(row[3]) if row[3] else [],
+                    "wisdom": json.loads(row[4]) if row[4] else [],
+                    "facts": json.loads(row[5]) if row[5] else [],
+                    "tips": json.loads(row[6]) if row[6] else [],
+                    "missing_example": row[7] or "",
+                    "en_meaning": row[8] or "",
+                    "compounds": json.loads(row[9]) if row[9] else [],
+                    "phrases": json.loads(row[10]) if row[10] else [],
+                }
+        else:
+            for row in cur.execute(
+                """
+                SELECT word_id, usage, collocations_json, comparisons_json,
+                       wisdom_json, facts_json, tips_json, missing_example
+                FROM word_enrichment
+                """
+            ):
+                enrichment_by_word[row[0]] = {
+                    "usage": row[1] or "",
+                    "collocations": json.loads(row[2]) if row[2] else [],
+                    "comparisons": json.loads(row[3]) if row[3] else [],
+                    "wisdom": json.loads(row[4]) if row[4] else [],
+                    "facts": json.loads(row[5]) if row[5] else [],
+                    "tips": json.loads(row[6]) if row[6] else [],
+                    "missing_example": row[7] or "",
+                    "en_meaning": "",
+                    "compounds": [],
+                    "phrases": [],
+                }
 
     for wid, lemma, folded, rank, p_pos, p_pos_fr, gender, badge, ipa, short_m in words:
         dict_entries.append(
@@ -270,8 +297,16 @@ def main():
             if s_img:
                 zann_senses.append({"id": s_obj["id"], "ImageSrc": s_img})
 
-        # Phrases / Derived expressions
-        phrases_json = [{"do": p, "de": "", "ex": "", "ty": "expression"} for p in (exprs + derived)[:8]]
+        # Phrases / Derived expressions (prefer enriched bilingual phrases first!)
+        enriched_phrases = [p for p in (enr.get("phrases") or []) if isinstance(p, dict) and p.get("do")]
+        seen_p = {p["do"].strip().lower() for p in enriched_phrases}
+        phrases_json = list(enriched_phrases)
+        for p in (exprs + derived):
+            if len(phrases_json) >= 8:
+                break
+            if p and p.strip().lower() not in seen_p:
+                phrases_json.append({"do": p, "de": "", "ex": "", "ty": "expression"})
+                seen_p.add(p.strip().lower())
 
         # Audio sentences (Tatoeba native speaker recordings)
         audio_sentences_json = [
@@ -284,11 +319,12 @@ def main():
             "Word": lemma,
             "Badge": badge,
             "Ipa": ipa,
+            "EnglishMeaning": enr.get("en_meaning", ""),
             "Usage": enr.get("usage", ""),
             "Senses": senses_json,
             "ZannSenses": zann_senses,
             "Phrases": phrases_json,
-            "Compounds": [],
+            "Compounds": enr.get("compounds", []),
             "Quotes": quotes_str_list,
             "ZannQuotes": zann_quotes,
             "Videos": videos_str_list,

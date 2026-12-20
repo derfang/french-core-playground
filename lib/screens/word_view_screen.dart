@@ -128,11 +128,31 @@ class _WordViewScreenState extends State<WordViewScreen>
   }
 
   void _fetchTranslation() {
+    final targetLang = SettingsService().translationLanguage;
+    if (targetLang == 'off' || targetLang.trim().isEmpty) return;
+    // Prefer curated Gemini Helium English meaning over Google Translate for EN
+    if (targetLang == 'en' &&
+        _wordData != null &&
+        _wordData!.englishMeaning.trim().isNotEmpty) {
+      if (mounted) {
+        setState(() {
+          _translatedWord = _wordData!.englishMeaning.trim();
+        });
+      }
+      return;
+    }
     final wordText =
         widget.wordText ?? DatabaseService.getWordById(widget.wordId)?.text;
     if (wordText == null || wordText.trim().isEmpty) return;
     TranslationService().translate(wordText).then((trans) {
-      if (mounted && trans != null && trans.isNotEmpty) {
+      if (!mounted) return;
+      // Do not overwrite curated EnglishMeaning if WordData finished loading first
+      if (targetLang == 'en' &&
+          _wordData != null &&
+          _wordData!.englishMeaning.trim().isNotEmpty) {
+        return;
+      }
+      if (trans != null && trans.isNotEmpty) {
         setState(() {
           _translatedWord = trans;
         });
@@ -202,8 +222,12 @@ class _WordViewScreenState extends State<WordViewScreen>
       MediaCacheService.cacheWordMedia(widget.wordId, data);
 
       if (mounted) {
+        final targetLang = SettingsService().translationLanguage;
         setState(() {
           _wordData = data;
+          if (targetLang == 'en' && data.englishMeaning.trim().isNotEmpty) {
+            _translatedWord = data.englishMeaning.trim();
+          }
           _progress = ProgressService().getProgress(widget.wordId);
           _isKnown = ProgressService().knownWordIds.contains(widget.wordId);
           _isQueued = ProgressService().isInLearningQueue(widget.wordId);

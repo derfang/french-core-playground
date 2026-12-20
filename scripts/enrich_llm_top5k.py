@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """
-enrich_llm_top5k.py — Free-Tier Gemini Bilingual Enrichment for Top 5,000 Words
+enrich_llm_top5k.py — Deep Multi-Sense Gemini Helium Enrichment (All 21,034 Words)
 
-Batches 30 words per request × 18 requests/day (~540 words/day, ~13s delay),
-staying safely within the single-project Gemini free tier (5 RPM / 250K TPM / 20 RPD).
+Batches 12 words per request × 18 requests/day (~216 deeply enriched words/day, ~13s delay),
+staying safely within the single-project Gemini Helium free tier (5 RPM / 250K TPM / 20 RPD).
 Gracefully exits 0 if `GEMINI_API_KEY` is unset.
 
-Populates additive `word_enrichment` columns matching `WordData`:
-  - usage             -> Bilingual note (FR primary + short EN hint)
-  - collocations_json -> Common natural French pairings
-  - comparisons_json  -> ["confusable_word|FR distinction (EN hint)"]
-  - wisdom_json       -> French proverbs / idioms with short EN gloss
-  - facts_json        -> Etymology / cultural notes (FR + short EN hint)
-  - tips_json         -> [{"sense_index":0,"title":...,"desc":...,"example":...}]
-  - en_gloss          -> 1-3 word English visual keyword for stock image search
-  - missing_example   -> Fallback natural French example if word has none
+Enriches BOTH additive `word_enrichment` AND non-destructively improves core tables:
+  - en_meaning        -> Crisp 1-3 word English translation (replaces Google Translate for EN)
+  - short_meaning     -> Natural learner-friendly French summary (never touches lemma/gender/rank)
+  - ipa               -> Fills ONLY missing IPA entries (22 words)
+  - multi-sense       -> Polishes up to 4 existing senses in place (de, ex, reg, sy, op, per-sense gloss)
+                         and optionally appends 1 missing major everyday sense
+  - homophones        -> Merges authentic French homophones / spelling traps into word_relations
+  - compounds         -> French compound words/terms (WordPhrase: do, de, ex, ty='composé')
+  - phrases           -> Idioms/expressions with bilingual de + ex
+  - usage / collocations / comparisons / wisdom / facts / tips
+  - en_gloss          -> Concrete 1-2 word English visual query for stock image search
 """
 
 import argparse
@@ -22,8 +24,8 @@ import json
 import os
 import re
 import sqlite3
-import sys
 import time
+import uuid
 import requests
 
 DB_PATH = "data_cache/master_fr.db"
@@ -34,20 +36,36 @@ def ensure_enrichment_tables(conn: sqlite3.Connection):
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS word_enrichment (
-            word_id           INTEGER PRIMARY KEY,
-            usage             TEXT DEFAULT '',
-            collocations_json TEXT DEFAULT '[]',
-            comparisons_json  TEXT DEFAULT '[]',
-            wisdom_json       TEXT DEFAULT '[]',
-            facts_json        TEXT DEFAULT '[]',
-            tips_json         TEXT DEFAULT '[]',
-            en_gloss          TEXT DEFAULT '',
-            missing_example   TEXT DEFAULT '',
-            updated_at        INTEGER NOT NULL DEFAULT 0,
+            word_id            INTEGER PRIMARY KEY,
+            usage              TEXT DEFAULT '',
+            collocations_json  TEXT DEFAULT '[]',
+            comparisons_json   TEXT DEFAULT '[]',
+            wisdom_json        TEXT DEFAULT '[]',
+            facts_json         TEXT DEFAULT '[]',
+            tips_json          TEXT DEFAULT '[]',
+            en_gloss           TEXT DEFAULT '',
+            missing_example    TEXT DEFAULT '',
+            en_meaning         TEXT DEFAULT '',
+            compounds_json     TEXT DEFAULT '[]',
+            phrases_json       TEXT DEFAULT '[]',
+            sense_glosses_json TEXT DEFAULT '{}',
+            updated_at         INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY(word_id) REFERENCES words(id)
         )
         """
     )
+    # Additive migrations for existing DBs created before these columns existed
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(word_enrichment)").fetchall()}
+    add_cols = [
+        ("en_meaning", "TEXT DEFAULT ''"),
+        ("compounds_json", "TEXT DEFAULT '[]'"),
+        ("phrases_json", "TEXT DEFAULT '[]'"),
+        ("sense_glosses_json", "TEXT DEFAULT '{}'"),
+    ]
+    for col_name, col_def in add_cols:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE word_enrichment ADD COLUMN {col_name} {col_def}")
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS word_enrichment_attempts (
@@ -65,7 +83,6 @@ def ensure_enrichment_tables(conn: sqlite3.Connection):
 def resolve_gemini_model(api_key: str, override: str) -> str:
     if override.strip():
         return override.strip().removeprefix("models/")
-    # Discover available Helium / flagship Flash text model on this API key
     try:
         r = requests.get(
             f"{GEMINI_BASE}/models",
@@ -99,7 +116,6 @@ def resolve_gemini_model(api_key: str, override: str) -> str:
                     low = name.lower()
                     if needle in low and not any(tok in low for tok in skip_tokens):
                         return name
-            # Print available names for visibility if no preferred match found
             print(f"  Available Gemini text models: {supported[:20]}")
     except Exception:
         pass
@@ -119,37 +135,33 @@ def parse_json_array_resilient(raw_text: str):
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
-        # Repair stray unescaped backslashes (e.g., French \' escapes inside JSON strings)
         repaired = re.sub(r'\\(?![\"\\/bfnrtu])', "", cleaned)
         return json.loads(repaired)
 
 
-def build_prompt(batch: list[tuple]) -> str:
-    items = [
-        {
-            "id": wid,
-            "word": lemma,
-            "pos": badge,
-            "meaning": (short_m or "")[:100],
-            "needs_example": not bool(has_ex),
-        }
-        for wid, lemma, badge, short_m, has_ex in batch
-    ]
+def build_prompt(batch: list[dict]) -> str:
     return (
-        "You are an expert French lexicographer building a bilingual learner dictionary "
+        "You are an expert French lexicographer building a deep bilingual learner dictionary "
         "(French primary, concise English hint in parentheses where helpful).\n"
         "For EACH item below, return a JSON array of objects with EXACT keys:\n"
         "  - id (int, must match input id)\n"
-        "  - en_gloss (string: 1-2 English words describing a concrete visual scene for stock photos, empty if pure grammar)\n"
-        "  - usage (string, <=220 chars: grammar/preposition/register note in French + short EN hint)\n"
-        "  - collocations (array of 2-4 natural French pairings, e.g. [\"prendre une décision\", \"faire attention\"])\n"
-        "  - comparisons (array of 0-2 strings formatted \"other_word|FR distinction (short EN hint)\", empty if no confusable word)\n"
-        "  - wisdom (array of 0-2 real French proverbs/sayings with short EN gloss, empty if none truly fit)\n"
-        "  - facts (array of 0-2 concise etymology/culture facts in FR + short EN hint)\n"
+        "  - en_meaning (string, 1-3 words: accurate English translation of the main sense, e.g. \"to know\", \"house\", \"however\")\n"
+        "  - short_meaning (string, <=100 chars: crisp, natural French learner summary — never circular)\n"
+        "  - en_gloss (string: 1-2 English words describing a concrete photo scene for the main sense; \"\" for pure grammar)\n"
+        "  - ipa (string: French IPA without slashes ONLY if needs_ipa=true, else \"\")\n"
+        "  - usage (string, <=220 chars: grammar/preposition/register note in FR + short EN hint)\n"
+        "  - collocations (array of 2-4 natural French pairings)\n"
+        "  - comparisons (array of 0-2 strings \"other_word|FR distinction (short EN hint)\", empty if no confusable word)\n"
+        "  - wisdom (array of 0-2 REAL French proverbs/sayings with short EN gloss; NEVER invent fake proverbs)\n"
+        "  - facts (array of 0-2 concise etymology/cultural facts in FR + short EN hint)\n"
         "  - tips (array of 0-2 objects {\"sense_index\":0,\"title\":\"...\",\"desc\":\"...\",\"example\":\"...\"} for gender/conjugation/memory tricks)\n"
-        "  - example (string: natural French example sentence ONLY if needs_example=true, else \"\")\n\n"
-        "Do NOT invent fake proverbs. Return ONLY valid JSON array, no markdown fences, no commentary.\n"
-        f"INPUT:\n{json.dumps(items, ensure_ascii=False)}"
+        "  - homophones (array of 0-4 real French homophones or common spelling traps distinct from word)\n"
+        "  - compounds (array of 0-3 objects {\"do\":\"...\",\"de\":\"FR (EN)\",\"ex\":\"...\"})\n"
+        "  - phrases (array of 0-3 idioms/expressions {\"do\":\"...\",\"de\":\"FR (EN)\",\"ex\":\"...\"})\n"
+        "  - senses (array polishing each input sense by its exact idx, plus at most 1 new everyday sense with idx=-1 if clearly missing):\n"
+        "      {\"idx\":0, \"de\":\"clear FR definition (short EN hint)\", \"ex\":\"natural modern FR sentence\", \"reg\":\"courant|familier|soutenu|littéraire|technique\", \"sy\":[\"...\"], \"op\":[\"...\"], \"gloss\":\"1-2 EN photo words\"}\n\n"
+        "Return ONLY valid JSON array. No markdown fences. No commentary. Do NOT use backslash-apostrophe escapes (\\').\n"
+        f"INPUT:\n{json.dumps(batch, ensure_ascii=False)}"
     )
 
 
@@ -158,8 +170,9 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int]:
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.3,
+            "temperature": 0.25,
             "responseMimeType": "application/json",
+            "maxOutputTokens": 16384,
         },
     }
     r = requests.post(
@@ -167,7 +180,7 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int]:
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         params={"key": api_key},
         json=payload,
-        timeout=90,
+        timeout=120,
     )
     if r.status_code != 200:
         return ("", r.status_code)
@@ -186,11 +199,11 @@ def sanitize_str(val, max_len: int = 260) -> str:
     return re.sub(r"\s+", " ", val).strip()[:max_len]
 
 
-def sanitize_str_list(val, limit: int = 4, max_len: int = 220) -> list[str]:
+def sanitize_str_list(val, limit: int = 4, max_len: int = 220, exclude_low: str = "") -> list[str]:
     if not isinstance(val, list):
         return []
     out = []
-    seen = set()
+    seen = {exclude_low} if exclude_low else set()
     for item in val:
         s = sanitize_str(item, max_len=max_len)
         if s and s.lower() not in seen:
@@ -233,9 +246,8 @@ def sanitize_tips(val) -> list[dict]:
         ex = sanitize_str(item.get("example", ""), 180).replace("|", "/")
         if not title and not desc:
             continue
-        idx = item.get("sense_index", 0)
         try:
-            idx = max(0, int(idx))
+            idx = max(0, int(item.get("sense_index", 0)))
         except Exception:
             idx = 0
         out.append({"sense_index": idx, "title": title, "desc": desc, "example": ex})
@@ -244,11 +256,49 @@ def sanitize_tips(val) -> list[dict]:
     return out
 
 
+def sanitize_phrases(val, ty: str, limit: int = 3) -> list[dict]:
+    if not isinstance(val, list):
+        return []
+    out = []
+    seen = set()
+    for item in val:
+        if not isinstance(item, dict):
+            continue
+        do_txt = sanitize_str(item.get("do", ""), 80)
+        de_txt = sanitize_str(item.get("de", ""), 180)
+        ex_txt = sanitize_str(item.get("ex", ""), 200)
+        if not do_txt or do_txt.lower() in seen:
+            continue
+        seen.add(do_txt.lower())
+        out.append({"do": do_txt, "de": de_txt, "ex": ex_txt, "ty": ty})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def merge_json_str_list(old_raw: str, additions: list[str], cap: int = 12) -> str:
+    try:
+        old_list = json.loads(old_raw) if old_raw else []
+        if not isinstance(old_list, list):
+            old_list = []
+    except Exception:
+        old_list = []
+    seen = {str(x).strip().lower() for x in old_list if str(x).strip()}
+    for x in additions:
+        c = x.strip()
+        if c and c.lower() not in seen:
+            old_list.append(c)
+            seen.add(c.lower())
+        if len(old_list) >= cap:
+            break
+    return json.dumps(old_list, ensure_ascii=False)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Free-tier Gemini bilingual enrichment for Top 5k words.")
+    parser = argparse.ArgumentParser(description="Deep multi-sense Gemini Helium enrichment across all 21k words.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--max-rank", type=int, default=0, help="0 = all words ordered by rank ASC")
-    parser.add_argument("--batch-size", type=int, default=30)
+    parser.add_argument("--batch-size", type=int, default=12)
     parser.add_argument("--max-requests", type=int, default=18)
     parser.add_argument("--delay", type=float, default=13.0)
     parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", ""))
@@ -275,48 +325,71 @@ def main():
     if args.max_rank and args.max_rank > 0:
         rows = cur.execute(
             """
-            SELECT w.id, w.lemma, w.badge, w.short_meaning,
-                   (EXISTS(SELECT 1 FROM word_senses s WHERE s.word_id = w.id AND length(trim(coalesce(s.best_example, ''))) > 0)
-                    OR EXISTS(SELECT 1 FROM word_audio_sentences a WHERE a.word_id = w.id)) AS has_ex
-            FROM words w
-            WHERE w.rank <= ?
-            ORDER BY w.rank ASC
+            SELECT id, lemma, badge, primary_pos_fr, ipa, short_meaning
+            FROM words
+            WHERE rank <= ?
+            ORDER BY rank ASC
             """,
             (args.max_rank,),
         ).fetchall()
     else:
         rows = cur.execute(
             """
-            SELECT w.id, w.lemma, w.badge, w.short_meaning,
-                   (EXISTS(SELECT 1 FROM word_senses s WHERE s.word_id = w.id AND length(trim(coalesce(s.best_example, ''))) > 0)
-                    OR EXISTS(SELECT 1 FROM word_audio_sentences a WHERE a.word_id = w.id)) AS has_ex
-            FROM words w
-            ORDER BY w.rank ASC
+            SELECT id, lemma, badge, primary_pos_fr, ipa, short_meaning
+            FROM words
+            ORDER BY rank ASC
             """
         ).fetchall()
 
     pending = [r for r in rows if r[0] not in done_ids]
     if not pending:
         label = f"Top {args.max_rank}" if args.max_rank and args.max_rank > 0 else "all"
-        print(f"All {label} words already enriched by Gemini!")
+        print(f"All {label} words already enriched by Gemini Helium!")
         conn.close()
         return
 
     model = resolve_gemini_model(api_key, args.model)
-    print(f"Gemini enrichment active (model={model}, pending={len(pending)}, batch={args.batch_size}, budget={args.max_requests} reqs, delay={args.delay}s)...")
+    print(
+        f"Gemini Helium deep multi-sense active (model={model}, pending={len(pending)}, "
+        f"batch={args.batch_size}, budget={args.max_requests} reqs, delay={args.delay}s)..."
+    )
 
     now_ts = int(time.time())
     requests_made = 0
     enriched = 0
+    senses_updated = 0
+    ipa_filled = 0
 
     for i in range(0, len(pending), args.batch_size):
         if requests_made >= args.max_requests:
             break
-        batch = pending[i : i + args.batch_size]
-        lemma_by_id = {r[0]: r[1] for r in batch}
-        needs_ex_by_id = {r[0]: (not bool(r[4])) for r in batch}
-        prompt = build_prompt(batch)
+        batch_rows = pending[i : i + args.batch_size]
+        prompt_items = []
+        meta_by_id = {}
+        for wid, lemma, badge, pos_fr, ipa, short_m in batch_rows:
+            s_rows = cur.execute(
+                "SELECT sense_index, definition FROM word_senses WHERE word_id = ? ORDER BY sense_index ASC LIMIT 4",
+                (wid,),
+            ).fetchall()
+            needs_ipa = not bool((ipa or "").strip())
+            prompt_items.append(
+                {
+                    "id": wid,
+                    "word": lemma,
+                    "pos": badge,
+                    "meaning": (short_m or "")[:95],
+                    "needs_ipa": needs_ipa,
+                    "senses": [{"idx": int(idx), "de": (d or "")[:90]} for idx, d in s_rows],
+                }
+            )
+            meta_by_id[wid] = {
+                "lemma": lemma,
+                "pos_fr": pos_fr or "",
+                "needs_ipa": needs_ipa,
+                "max_idx": max((int(idx) for idx, _ in s_rows), default=-1),
+            }
 
+        prompt = build_prompt(prompt_items)
         raw_text, status = call_gemini(api_key, model, prompt)
         requests_made += 1
 
@@ -324,7 +397,7 @@ def main():
             print(f"  Gemini HTTP 429 hit after {requests_made} req(s) — stopping gracefully until next daily reset.")
             break
         if status != 200 or not raw_text:
-            print(f"  Gemini batch failed (HTTP {status}); stopping this batch cleanly.")
+            print(f"  Gemini batch failed (HTTP {status}); skipping this batch cleanly.")
             if status in (401, 403, 404):
                 break
             time.sleep(args.delay)
@@ -347,43 +420,176 @@ def main():
                 wid = int(obj.get("id"))
             except Exception:
                 continue
-            if wid not in lemma_by_id:
+            meta = meta_by_id.get(wid)
+            if not meta:
                 continue
 
-            lemma = lemma_by_id[wid]
+            lemma = meta["lemma"]
+            low_lem = lemma.strip().lower()
+            en_meaning = sanitize_str(obj.get("en_meaning", ""), 60)
+            short_meaning = sanitize_str(obj.get("short_meaning", ""), 120)
+            en_gloss = sanitize_str(obj.get("en_gloss", ""), 60)
+            ipa_cand = sanitize_str(obj.get("ipa", ""), 60).strip("/")
             usage = sanitize_str(obj.get("usage", ""), 260)
             collocs = sanitize_str_list(obj.get("collocations"), limit=4, max_len=120)
             comps = sanitize_comparisons(obj.get("comparisons"), lemma)
             wisdom = sanitize_str_list(obj.get("wisdom"), limit=2, max_len=200)
             facts = sanitize_str_list(obj.get("facts"), limit=2, max_len=240)
             tips = sanitize_tips(obj.get("tips"))
-            en_gloss = sanitize_str(obj.get("en_gloss", ""), 60)
-            missing_ex = sanitize_str(obj.get("example", ""), 220) if needs_ex_by_id.get(wid) else ""
+            homophones = sanitize_str_list(obj.get("homophones"), limit=5, max_len=60, exclude_low=low_lem)
+            compounds = sanitize_phrases(obj.get("compounds"), "composé", limit=3)
+            phrases = sanitize_phrases(obj.get("phrases"), "expression", limit=3)
 
-            existing = cur.execute(
-                "SELECT usage, collocations_json, comparisons_json, wisdom_json, facts_json, tips_json, en_gloss, missing_example FROM word_enrichment WHERE word_id = ?",
+            # 1. Update core short_meaning (if crisp non-empty) and missing IPA ONLY
+            if short_meaning:
+                cur.execute("UPDATE words SET short_meaning = ? WHERE id = ?", (short_meaning, wid))
+            if meta["needs_ipa"] and ipa_cand:
+                cur.execute(
+                    "UPDATE words SET ipa = ? WHERE id = ? AND length(trim(coalesce(ipa, ''))) = 0",
+                    (ipa_cand, wid),
+                )
+                ipa_filled += 1
+
+            # 2. Polish multi-sense definitions, modern examples, register, synonyms/antonyms & sense glosses
+            sense_glosses = {}
+            all_new_syns = []
+            all_new_ants = []
+            fallback_ex = ""
+            raw_senses = obj.get("senses")
+            appended_new_sense = False
+            next_idx = meta["max_idx"] + 1
+            if isinstance(raw_senses, list):
+                for s_obj in raw_senses:
+                    if not isinstance(s_obj, dict):
+                        continue
+                    try:
+                        s_idx = int(s_obj.get("idx", -99))
+                    except Exception:
+                        continue
+                    s_de = sanitize_str(s_obj.get("de", ""), 240)
+                    s_ex = sanitize_str(s_obj.get("ex", ""), 220)
+                    s_reg = sanitize_str(s_obj.get("reg", ""), 40)
+                    s_sy = sanitize_str_list(s_obj.get("sy"), limit=6, max_len=50, exclude_low=low_lem)
+                    s_op = sanitize_str_list(s_obj.get("op"), limit=6, max_len=50, exclude_low=low_lem)
+                    s_gloss = sanitize_str(s_obj.get("gloss", ""), 40)
+                    if s_ex and not fallback_ex:
+                        fallback_ex = s_ex
+                    all_new_syns.extend(s_sy)
+                    all_new_ants.extend(s_op)
+
+                    if s_idx >= 0:
+                        existing_s = cur.execute(
+                            "SELECT id, definition, best_example, register, synonyms_json, antonyms_json FROM word_senses WHERE word_id = ? AND sense_index = ?",
+                            (wid, s_idx),
+                        ).fetchone()
+                        if existing_s:
+                            cur.execute(
+                                """
+                                UPDATE word_senses
+                                SET definition = ?,
+                                    best_example = ?,
+                                    register = ?,
+                                    synonyms_json = ?,
+                                    antonyms_json = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    s_de or existing_s[1],
+                                    s_ex or existing_s[2],
+                                    s_reg or existing_s[3],
+                                    merge_json_str_list(existing_s[4], s_sy, cap=10),
+                                    merge_json_str_list(existing_s[5], s_op, cap=10),
+                                    existing_s[0],
+                                ),
+                            )
+                            senses_updated += 1
+                            if s_gloss:
+                                sense_glosses[str(s_idx)] = s_gloss
+                    elif s_idx == -1 and not appended_new_sense and s_de:
+                        appended_new_sense = True
+                        cur.execute(
+                            """
+                            INSERT INTO word_senses (
+                                word_id, sense_index, pos_fr, definition, examples_json,
+                                best_example, register, synonyms_json, antonyms_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                wid,
+                                next_idx,
+                                meta["pos_fr"],
+                                s_de,
+                                json.dumps([s_ex], ensure_ascii=False) if s_ex else "[]",
+                                s_ex,
+                                s_reg,
+                                json.dumps(s_sy, ensure_ascii=False),
+                                json.dumps(s_op, ensure_ascii=False),
+                            ),
+                        )
+                        if s_gloss:
+                            sense_glosses[str(next_idx)] = s_gloss
+                        senses_updated += 1
+
+            # 3. Merge relations (synonyms, antonyms, homophones) non-destructively
+            if all_new_syns or all_new_ants or homophones:
+                rel = cur.execute(
+                    "SELECT synonyms_json, antonyms_json, homophones_json FROM word_relations WHERE word_id = ?",
+                    (wid,),
+                ).fetchone()
+                if rel:
+                    cur.execute(
+                        "UPDATE word_relations SET synonyms_json=?, antonyms_json=?, homophones_json=? WHERE word_id=?",
+                        (
+                            merge_json_str_list(rel[0], all_new_syns, cap=12),
+                            merge_json_str_list(rel[1], all_new_ants, cap=12),
+                            merge_json_str_list(rel[2], homophones, cap=10),
+                            wid,
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        "INSERT INTO word_relations (word_id, synonyms_json, antonyms_json, homophones_json) VALUES (?, ?, ?, ?)",
+                        (
+                            wid,
+                            json.dumps(all_new_syns[:12], ensure_ascii=False),
+                            json.dumps(all_new_ants[:12], ensure_ascii=False),
+                            json.dumps(homophones[:10], ensure_ascii=False),
+                        ),
+                    )
+
+            # 4. Save word_enrichment row (overwriting earlier Flash-Lite outputs when Helium returns non-empty)
+            existing_enr = cur.execute(
+                """
+                SELECT usage, collocations_json, comparisons_json, wisdom_json, facts_json,
+                       tips_json, en_gloss, missing_example, en_meaning, compounds_json,
+                       phrases_json, sense_glosses_json
+                FROM word_enrichment WHERE word_id = ?
+                """,
                 (wid,),
             ).fetchone()
 
-            if existing:
-                # Replace earlier Flash-Lite outputs with Gemini Helium results when non-empty,
-                # preserving any open-data fallback fields only if Helium returned empty.
+            if existing_enr:
                 cur.execute(
                     """
                     UPDATE word_enrichment
                     SET usage=?, collocations_json=?, comparisons_json=?, wisdom_json=?, facts_json=?,
-                        tips_json=?, en_gloss=?, missing_example=?, updated_at=?
+                        tips_json=?, en_gloss=?, missing_example=?, en_meaning=?, compounds_json=?,
+                        phrases_json=?, sense_glosses_json=?, updated_at=?
                     WHERE word_id=?
                     """,
                     (
-                        usage or existing[0],
-                        json.dumps(collocs, ensure_ascii=False) if collocs else existing[1],
-                        json.dumps(comps, ensure_ascii=False) if comps else existing[2],
-                        json.dumps(wisdom, ensure_ascii=False) if wisdom else existing[3],
-                        json.dumps(facts, ensure_ascii=False) if facts else existing[4],
-                        json.dumps(tips, ensure_ascii=False) if tips else existing[5],
-                        en_gloss or existing[6],
-                        missing_ex or existing[7],
+                        usage or existing_enr[0],
+                        json.dumps(collocs, ensure_ascii=False) if collocs else existing_enr[1],
+                        json.dumps(comps, ensure_ascii=False) if comps else existing_enr[2],
+                        json.dumps(wisdom, ensure_ascii=False) if wisdom else existing_enr[3],
+                        json.dumps(facts, ensure_ascii=False) if facts else existing_enr[4],
+                        json.dumps(tips, ensure_ascii=False) if tips else existing_enr[5],
+                        en_gloss or existing_enr[6],
+                        fallback_ex or existing_enr[7],
+                        en_meaning or existing_enr[8],
+                        json.dumps(compounds, ensure_ascii=False) if compounds else existing_enr[9],
+                        json.dumps(phrases, ensure_ascii=False) if phrases else existing_enr[10],
+                        json.dumps(sense_glosses, ensure_ascii=False) if sense_glosses else existing_enr[11],
                         now_ts,
                         wid,
                     ),
@@ -392,9 +598,10 @@ def main():
                 cur.execute(
                     """
                     INSERT INTO word_enrichment (
-                        word_id, usage, collocations_json, comparisons_json,
-                        wisdom_json, facts_json, tips_json, en_gloss, missing_example, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        word_id, usage, collocations_json, comparisons_json, wisdom_json, facts_json,
+                        tips_json, en_gloss, missing_example, en_meaning, compounds_json,
+                        phrases_json, sense_glosses_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         wid,
@@ -405,7 +612,11 @@ def main():
                         json.dumps(facts, ensure_ascii=False),
                         json.dumps(tips, ensure_ascii=False),
                         en_gloss,
-                        missing_ex,
+                        fallback_ex,
+                        en_meaning,
+                        json.dumps(compounds, ensure_ascii=False),
+                        json.dumps(phrases, ensure_ascii=False),
+                        json.dumps(sense_glosses, ensure_ascii=False),
                         now_ts,
                     ),
                 )
@@ -422,12 +633,15 @@ def main():
             enriched += 1
 
         conn.commit()
-        print(f"  Batch {requests_made}/{args.max_requests}: enriched {batch_ok}/{len(batch)} words (total={enriched})")
+        print(
+            f"  Batch {requests_made}/{args.max_requests}: enriched {batch_ok}/{len(batch_rows)} words "
+            f"(total={enriched}, senses={senses_updated}, ipa={ipa_filled})"
+        )
         if requests_made < args.max_requests:
             time.sleep(args.delay)
 
     conn.close()
-    print(f"=== Gemini Enrichment Done: {enriched} words in {requests_made} request(s) ===")
+    print(f"=== Gemini Helium Enrichment Done: {enriched} words, {senses_updated} senses, {ipa_filled} IPAs in {requests_made} request(s) ===")
 
 
 if __name__ == "__main__":

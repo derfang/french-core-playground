@@ -278,6 +278,7 @@ class WordData {
   final List<WordPhrase> phrases;
   final List<WordPhrase> compounds;
   final List<String> galleryImages;
+  final String englishMeaning;
 
   WordData({
     required this.wordId,
@@ -298,6 +299,7 @@ class WordData {
     required this.compounds,
     this.imageUrl,
     this.galleryImages = const [],
+    this.englishMeaning = '',
   });
 
   /// Deduplicated ordered list of all image URLs available for this word.
@@ -493,6 +495,7 @@ class WordData {
       compounds: parsePhraseList('Compounds'),
       imageUrl: mainImageUrl,
       galleryImages: gallery,
+      englishMeaning: json['EnglishMeaning']?.toString().trim() ?? '',
     );
   }
 }

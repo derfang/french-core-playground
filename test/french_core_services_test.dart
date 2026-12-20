@@ -232,6 +232,7 @@ void main() {
         'Word': 'savoir',
         'Badge': 'v.',
         'Ipa': 'sa.vwaʁ',
+        'EnglishMeaning': 'to know',
         'Usage': 'Suivi d\'un infinitif ou d\'une proposition (to know a fact / how to).',
         'Senses': [
           {
@@ -243,12 +244,16 @@ void main() {
           },
         ],
         'Collocations': ['savoir faire', 'à savoir'],
+        'Compounds': [{'do': 'savoir-faire', 'de': 'Compétence pratique (know-how)', 'ex': 'Son savoir-faire est reconnu.', 'ty': 'composé'}],
         'Comparisons': ['connaître|connaître s\'utilise avec une personne ou un lieu (to be familiar with)'],
         'Wisdom': ['Savoir, c\'est pouvoir. — Knowledge is power.'],
         'Facts': ['Du latin sapere (avoir du goût, être sage).'],
       };
 
       final data = WordData.fromJson(12, enriched);
+      expect(data.englishMeaning, 'to know');
+      expect(data.compounds.length, 1);
+      expect(data.compounds.first.doText, 'savoir-faire');
       expect(data.usage, contains('to know a fact'));
       expect(data.collocations, ['savoir faire', 'à savoir']);
       expect(data.comparisons.length, 1);

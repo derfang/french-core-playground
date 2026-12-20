@@ -11,9 +11,9 @@ on:
         default: '800'
         type: string
       gemini_batch_size:
-        description: 'Words per Gemini API request'
+        description: 'Words per Gemini Helium API request (12 for deep multi-sense)'
         required: false
-        default: '30'
+        default: '12'
         type: string
       gemini_max_requests:
         description: 'Max Gemini API requests this run (safely under 20 RPD)'
@@ -65,7 +65,7 @@ jobs:
         run: |
           python scripts/enrich_llm_top5k.py \
             --max-rank 0 \
-            --batch-size "${{ inputs.gemini_batch_size || '30' }}" \
+            --batch-size "${{ inputs.gemini_batch_size || '12' }}" \
             --max-requests "${{ inputs.gemini_max_requests || '18' }}" \
             --delay 13.0
 
