@@ -158,6 +158,12 @@ void main() {
         MediaCacheService.toHuggingFaceUrl('https://example.com/a.jpg'),
         'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a./jp/a.jpg.enc',
       );
+      expect(
+        MediaCacheService.toHuggingFaceUrl(
+          'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a1/b2/a1b2_concept_12345.png',
+        ),
+        'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a1/b2/a1b2_concept_12345.png.enc',
+      );
     });
   });
 

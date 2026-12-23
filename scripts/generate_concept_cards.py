@@ -12,13 +12,21 @@ by `mirror_media_hf.py`.
 """
 
 import argparse
+import hashlib
 import os
 import sqlite3
 import textwrap
 
 DB_PATH = "data_cache/master_fr.db"
 OUT_DIR = "data_cache/concept_cards"
-HF_BASE = "https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/co/nc"
+HF_IMAGES_ROOT = "https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images"
+
+
+def concept_card_name_and_url(word_id: int) -> tuple[str, str]:
+    shard = hashlib.sha1(f"concept_{word_id}".encode("utf-8")).hexdigest()[:4]
+    fname = f"{shard}_concept_{word_id}.png"
+    remote_url = f"{HF_IMAGES_ROOT}/{shard[:2]}/{shard[2:4]}/{fname}"
+    return fname, remote_url
 
 # Color palettes by POS / gender: (bg_top, bg_bottom, accent, badge_text)
 PALETTES = {
@@ -185,7 +193,7 @@ def main():
             continue
         if generated >= args.limit:
             break
-        fname = f"concept_{wid}.png"
+        fname, remote_url = concept_card_name_and_url(wid)
         fpath = os.path.join(args.out_dir, fname)
         render_card(
             fpath,
@@ -197,7 +205,6 @@ def main():
             gender or "",
             en_gloss_by_word.get(wid, ""),
         )
-        remote_url = f"{HF_BASE}/{fname}"
         cur.execute(
             "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, 0, ?, 'concept_card')",
             (wid, remote_url),

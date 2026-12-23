@@ -130,13 +130,145 @@ def strip_json_fences(text: str) -> str:
     return t.strip()
 
 
-def parse_json_array_resilient(raw_text: str):
+RESPONSE_SCHEMA = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "id": {"type": "INTEGER"},
+            "en_meaning": {"type": "STRING"},
+            "short_meaning": {"type": "STRING"},
+            "en_gloss": {"type": "STRING"},
+            "ipa": {"type": "STRING"},
+            "usage": {"type": "STRING"},
+            "collocations": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "comparisons": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "wisdom": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "facts": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "tips": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "sense_index": {"type": "INTEGER"},
+                        "title": {"type": "STRING"},
+                        "desc": {"type": "STRING"},
+                        "example": {"type": "STRING"},
+                    },
+                    "required": ["sense_index", "title", "desc", "example"],
+                },
+            },
+            "homophones": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "compounds": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "do": {"type": "STRING"},
+                        "de": {"type": "STRING"},
+                        "ex": {"type": "STRING"},
+                    },
+                    "required": ["do", "de", "ex"],
+                },
+            },
+            "phrases": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "do": {"type": "STRING"},
+                        "de": {"type": "STRING"},
+                        "ex": {"type": "STRING"},
+                    },
+                    "required": ["do", "de", "ex"],
+                },
+            },
+            "senses": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "idx": {"type": "INTEGER"},
+                        "de": {"type": "STRING"},
+                        "ex": {"type": "STRING"},
+                        "reg": {"type": "STRING"},
+                        "sy": {"type": "ARRAY", "items": {"type": "STRING"}},
+                        "op": {"type": "ARRAY", "items": {"type": "STRING"}},
+                        "gloss": {"type": "STRING"},
+                    },
+                    "required": ["idx", "de", "ex", "reg", "sy", "op", "gloss"],
+                },
+            },
+        },
+        "required": [
+            "id",
+            "en_meaning",
+            "short_meaning",
+            "en_gloss",
+            "ipa",
+            "usage",
+            "collocations",
+            "comparisons",
+            "wisdom",
+            "facts",
+            "tips",
+            "homophones",
+            "compounds",
+            "phrases",
+            "senses",
+        ],
+    },
+}
+
+
+def parse_json_array_resilient(raw_text: str) -> tuple[list[dict], bool]:
     cleaned = strip_json_fences(raw_text)
+    first_err = None
     try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        repaired = re.sub(r'\\(?![\"\\/bfnrtu])', "", cleaned)
-        return json.loads(repaired)
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            return (parsed, False)
+    except json.JSONDecodeError as e:
+        first_err = e
+
+    repaired = re.sub(r'\\(?![\"\\/bfnrtu])', "", cleaned)
+    try:
+        parsed = json.loads(repaired)
+        if isinstance(parsed, list):
+            return (parsed, False)
+    except json.JSONDecodeError as e:
+        first_err = first_err or e
+
+    # Attempt 3: salvage complete top-level word objects from a truncated/partially invalid JSON array
+    decoder = json.JSONDecoder()
+    salvaged = []
+    start_arr = repaired.find("[")
+    if start_arr != -1:
+        idx = start_arr + 1
+        n = len(repaired)
+        while idx < n:
+            while idx < n and repaired[idx] in " \t\r\n,":
+                idx += 1
+            if idx >= n or repaired[idx] == "]":
+                break
+            if repaired[idx] != "{":
+                next_brace = repaired.find("{", idx)
+                if next_brace == -1:
+                    break
+                idx = next_brace
+            try:
+                obj, end = decoder.raw_decode(repaired, idx)
+                if isinstance(obj, dict) and "id" in obj:
+                    salvaged.append(obj)
+                idx = end
+            except json.JSONDecodeError:
+                idx += 1
+
+    if salvaged:
+        return (salvaged, True)
+    if first_err is not None:
+        raise first_err
+    raise ValueError("Expected JSON array")
 
 
 def build_prompt(batch: list[dict]) -> str:
@@ -165,32 +297,75 @@ def build_prompt(batch: list[dict]) -> str:
     )
 
 
-def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int]:
+def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int, str]:
     url = f"{GEMINI_BASE}/models/{model}:generateContent"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
+    use_thinking = "2.5" not in model.lower()
+    use_schema = True
+    transient_codes = (500, 502, 503, 504)
+    backoffs = (8.0, 16.0)
+    transient_attempt = 0
+
+    while True:
+        gen_cfg = {
             "temperature": 0.25,
             "responseMimeType": "application/json",
-            "maxOutputTokens": 16384,
-        },
-    }
-    r = requests.post(
-        url,
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-        params={"key": api_key},
-        json=payload,
-        timeout=120,
-    )
-    if r.status_code != 200:
-        return ("", r.status_code)
-    data = r.json()
-    cands = data.get("candidates") or []
-    if not cands:
-        return ("", 200)
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
-    return (text, 200)
+            "maxOutputTokens": 65536,
+        }
+        if use_schema:
+            gen_cfg["responseSchema"] = RESPONSE_SCHEMA
+        if use_thinking:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        try:
+            r = requests.post(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                params={"key": api_key},
+                json=payload,
+                timeout=120,
+            )
+        except requests.RequestException as exc:
+            if transient_attempt < len(backoffs):
+                wait = backoffs[transient_attempt]
+                transient_attempt += 1
+                print(f"  Gemini request error ({exc.__class__.__name__}); retrying in {int(wait)}s...")
+                time.sleep(wait)
+                continue
+            return ("", 503, "REQUEST_ERROR")
+
+        if r.status_code == 400 and (use_thinking or use_schema):
+            if use_thinking:
+                use_thinking = False
+                print("  Gemini HTTP 400 with thinkingConfig; retrying without thinkingConfig.")
+                continue
+            if use_schema:
+                use_schema = False
+                print("  Gemini HTTP 400 with responseSchema; retrying without responseSchema.")
+                continue
+
+        if r.status_code in transient_codes and transient_attempt < len(backoffs):
+            wait = backoffs[transient_attempt]
+            transient_attempt += 1
+            print(f"  Gemini transient HTTP {r.status_code}; retrying in {int(wait)}s...")
+            time.sleep(wait)
+            continue
+
+        if r.status_code != 200:
+            return ("", r.status_code, "")
+
+        data = r.json()
+        cands = data.get("candidates") or []
+        if not cands:
+            return ("", 200, "")
+        cand = cands[0]
+        finish_reason = str(cand.get("finishReason") or "")
+        parts = (cand.get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+        return (text, 200, finish_reason)
 
 
 def sanitize_str(val, max_len: int = 260) -> str:
@@ -298,7 +473,7 @@ def main():
     parser = argparse.ArgumentParser(description="Deep multi-sense Gemini Helium enrichment across all 21k words.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--max-rank", type=int, default=0, help="0 = all words ordered by rank ASC")
-    parser.add_argument("--batch-size", type=int, default=12)
+    parser.add_argument("--batch-size", type=int, default=10)
     parser.add_argument("--max-requests", type=int, default=18)
     parser.add_argument("--delay", type=float, default=13.0)
     parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", ""))
@@ -390,7 +565,7 @@ def main():
             }
 
         prompt = build_prompt(prompt_items)
-        raw_text, status = call_gemini(api_key, model, prompt)
+        raw_text, status, finish_reason = call_gemini(api_key, model, prompt)
         requests_made += 1
 
         if status == 429:
@@ -404,11 +579,14 @@ def main():
             continue
 
         try:
-            parsed = parse_json_array_resilient(raw_text)
-            if not isinstance(parsed, list):
-                raise ValueError("Expected JSON array")
+            parsed, was_salvaged = parse_json_array_resilient(raw_text)
+            if was_salvaged:
+                print(
+                    f"  Salvaged {len(parsed)}/{len(batch_rows)} complete word(s) "
+                    f"from partial JSON (finishReason={finish_reason})"
+                )
         except Exception as e:
-            print(f"  JSON parse error on batch {requests_made}: {e}")
+            print(f"  JSON parse error on batch {requests_made} (finishReason={finish_reason}): {e}")
             time.sleep(args.delay)
             continue
 

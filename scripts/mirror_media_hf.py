@@ -11,6 +11,7 @@ Downloads all unique external image URLs referenced in `master_fr.db`
 
 import argparse
 import base64
+from collections import Counter
 import concurrent.futures
 import os
 import posixpath
@@ -26,9 +27,24 @@ from huggingface_hub import HfApi
 
 DB_PATH = "data_cache/master_fr.db"
 HF_REPO_ID = "derfang/french-core-media"
+MAX_FILES_PER_DIR = 9950
+FAILED_CACHE_TTL_SECONDS = 7 * 86400
 HEADERS = {
     "User-Agent": "FrenchCorePlayground/1.0 (https://github.com/derfang/french-core-playground)"
 }
+
+
+def ensure_mirror_attempts_table(conn: sqlite3.Connection):
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS media_mirror_attempts (
+            relpath   TEXT PRIMARY KEY,
+            status    TEXT NOT NULL,
+            tried_at  INTEGER NOT NULL
+        )
+        """
+    )
+    conn.commit()
 
 
 def url_to_hf_relpath(original_url: str) -> str | None:
@@ -78,7 +94,7 @@ def download_and_encrypt(item, out_root: str, key_b64: str, iv_b64: str, session
     # If this is a locally generated concept card PNG, encrypt directly from disk!
     seg = unquote(posixpath.basename(urlparse(url).path)).strip()
     local_card = os.path.join("data_cache", "concept_cards", seg)
-    if seg.startswith("concept_") and os.path.exists(local_card):
+    if (seg.startswith("concept_") or "_concept_" in seg) and os.path.exists(local_card):
         try:
             with open(local_card, "rb") as lf:
                 raw = lf.read()
@@ -128,12 +144,22 @@ def main():
         return
 
     conn = sqlite3.connect(args.db)
+    ensure_mirror_attempts_table(conn)
     urls = set()
     for (u,) in conn.execute("SELECT DISTINCT original_url FROM word_images WHERE length(trim(coalesce(original_url, ''))) > 0"):
         urls.add(u.strip())
     for (u,) in conn.execute("SELECT DISTINCT image_url FROM word_quotes WHERE length(trim(coalesce(image_url, ''))) > 0"):
         urls.add(u.strip())
-    conn.close()
+
+    now_ts = int(time.time())
+    cutoff_ts = now_ts - FAILED_CACHE_TTL_SECONDS
+    recent_failed = {
+        r[0]
+        for r in conn.execute(
+            "SELECT relpath FROM media_mirror_attempts WHERE status IN ('skip', 'err') AND tried_at > ?",
+            (cutoff_ts,),
+        )
+    }
 
     url_map = {}
     for u in sorted(urls):
@@ -146,14 +172,43 @@ def main():
     api = HfApi(token=args.hf_token.strip())
     api.create_repo(repo_id=args.repo, repo_type="dataset", exist_ok=True)
     existing = set(api.list_repo_files(repo_id=args.repo, repo_type="dataset"))
+    dir_counts = Counter(posixpath.dirname(p) for p in existing)
 
-    todo = [(url, rel) for rel, url in url_map.items() if rel not in existing]
-    if args.max_upload > 0:
-        todo = todo[: args.max_upload]
+    todo = []
+    already_mirrored = 0
+    skipped_recent_fail = 0
+    skipped_dir_cap = 0
+    for rel, url in url_map.items():
+        if rel in existing:
+            already_mirrored += 1
+            continue
+        seg = unquote(posixpath.basename(urlparse(url).path)).strip()
+        has_local_card = (seg.startswith("concept_") or "_concept_" in seg) and os.path.exists(
+            os.path.join("data_cache", "concept_cards", seg)
+        )
+        if rel in recent_failed and not has_local_card:
+            skipped_recent_fail += 1
+            continue
+        parent = posixpath.dirname(rel)
+        if dir_counts[parent] >= MAX_FILES_PER_DIR:
+            skipped_dir_cap += 1
+            continue
+        todo.append((url, rel))
+        dir_counts[parent] += 1
+        if args.max_upload > 0 and len(todo) >= args.max_upload:
+            break
 
-    print(f"Already mirrored on HF: {len(url_map) - len(todo)} | To download & encrypt: {len(todo)}")
+    print(
+        f"Already mirrored on HF: {already_mirrored} | "
+        f"Skipped recent failures (7d cache): {skipped_recent_fail} | "
+        f"Skipped dir cap (>={MAX_FILES_PER_DIR}): {skipped_dir_cap} | "
+        f"To download & encrypt: {len(todo)}"
+    )
+    if skipped_dir_cap > 0:
+        print(f"WARNING: {skipped_dir_cap} file(s) skipped to stay under Hugging Face's 10,000 files/dir limit.")
     if not todo:
-        print("All media already mirrored on Hugging Face!")
+        print("All eligible media already mirrored on Hugging Face!")
+        conn.close()
         return
 
     tmp_dir = tempfile.mkdtemp(prefix="hf_media_")
@@ -162,22 +217,42 @@ def main():
         ok_count = 0
         skip_count = 0
         err_count = 0
+        ok_rels = []
+        failed_rows = []
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futs = [
-                pool.submit(download_and_encrypt, item, tmp_dir, args.encrypt_key, args.encrypt_iv, session)
+            futs = {
+                pool.submit(download_and_encrypt, item, tmp_dir, args.encrypt_key, args.encrypt_iv, session): item[1]
                 for item in todo
-            ]
+            }
             for idx, fut in enumerate(concurrent.futures.as_completed(futs), 1):
+                rel = futs[fut]
                 status, _, _ = fut.result()
                 if status == "ok":
                     ok_count += 1
+                    ok_rels.append((rel,))
                 elif status == "skip":
                     skip_count += 1
+                    failed_rows.append((rel, "skip", now_ts))
                 else:
                     err_count += 1
+                    failed_rows.append((rel, "err", now_ts))
                 if idx % 100 == 0 or idx == len(todo):
                     print(f"  Progress {idx}/{len(todo)} (ok={ok_count}, skip={skip_count}, err={err_count})")
+
+        if ok_rels:
+            conn.executemany("DELETE FROM media_mirror_attempts WHERE relpath = ?", ok_rels)
+        if failed_rows:
+            conn.executemany(
+                """
+                INSERT INTO media_mirror_attempts (relpath, status, tried_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(relpath) DO UPDATE SET status=excluded.status, tried_at=excluded.tried_at
+                """,
+                failed_rows,
+            )
+        conn.commit()
+        conn.close()
 
         if ok_count > 0:
             print(f"Uploading {ok_count} encrypted images to Hugging Face ({args.repo})...")
@@ -191,6 +266,10 @@ def main():
         else:
             print("No valid images downloaded in this run.")
     finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
