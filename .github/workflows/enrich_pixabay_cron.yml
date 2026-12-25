@@ -90,9 +90,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          rm -rf /tmp/api_publish
-          mkdir -p /tmp/api_publish
+          rm -rf /tmp/api_publish /tmp/assets_words_backup
+          mkdir -p /tmp/api_publish /tmp/assets_words_backup
           cp -r api_out/words /tmp/api_publish/words
+          cp -r assets/words/. /tmp/assets_words_backup/
           git checkout --orphan api-publish
           git rm -rf --quiet . || true
           mv /tmp/api_publish/words ./words
@@ -107,6 +108,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase origin main
+          if [ -d /tmp/assets_words_backup ]; then
+            cp -r /tmp/assets_words_backup/. assets/words/
+            rm -rf /tmp/assets_words_backup
+          fi
           git add assets/words/
           if ! git diff --cached --quiet; then
             git commit -m "data: update bundled word sense images [skip ci]"

@@ -30,6 +30,8 @@ import requests
 
 DB_PATH = "data_cache/master_fr.db"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+# 2026-12-23T14:30:00Z — after Dec 23 default-HIGH run (09:51Z) and before commit eb144123 / Dec 24 LOW run (09:49Z)
+HELIUM_LOW_START_TS = 1798036200
 
 
 def ensure_enrichment_tables(conn: sqlite3.Connection):
@@ -314,7 +316,7 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int, str]:
         if use_schema:
             gen_cfg["responseSchema"] = RESPONSE_SCHEMA
         if use_thinking:
-            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "HIGH"}
 
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -326,7 +328,7 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int, str]:
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 params={"key": api_key},
                 json=payload,
-                timeout=120,
+                timeout=210,
             )
         except requests.RequestException as exc:
             if transient_attempt < len(backoffs):
@@ -488,7 +490,20 @@ def main():
     ensure_enrichment_tables(conn)
     cur = conn.cursor()
 
-    source_tag = "gemini_helium"
+    # Preserve words already enriched at default HIGH (before commit eb144123 switched to LOW),
+    # while forcing re-enrichment of words modified under LOW (tried_at >= HELIUM_LOW_START_TS).
+    cur.execute(
+        """
+        INSERT OR IGNORE INTO word_enrichment_attempts (word_id, source, status, tried_at)
+        SELECT word_id, 'gemini_helium_high', status, tried_at
+        FROM word_enrichment_attempts
+        WHERE source = 'gemini_helium' AND status = 'ok' AND tried_at < ?
+        """,
+        (HELIUM_LOW_START_TS,),
+    )
+    conn.commit()
+
+    source_tag = "gemini_helium_high"
     done_ids = {
         r[0]
         for r in cur.execute(
@@ -525,7 +540,7 @@ def main():
 
     model = resolve_gemini_model(api_key, args.model)
     print(
-        f"Gemini Helium deep multi-sense active (model={model}, pending={len(pending)}, "
+        f"Gemini Helium deep multi-sense active (model={model}, thinking=HIGH, pending={len(pending)}, "
         f"batch={args.batch_size}, budget={args.max_requests} reqs, delay={args.delay}s)..."
     )
 
