@@ -1254,7 +1254,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                                   if (mounted) setState(() {});
                                 },
                               ),
-                              const SizedBox(height: 24),
+                              const SizedBox(height: 28),
                             ],
                             if (_translatedWord != null &&
                                 _translatedWord!.isNotEmpty) ...[
@@ -3499,7 +3499,11 @@ class _WordHeroGallery extends StatefulWidget {
 
 class _WordHeroGalleryState extends State<_WordHeroGallery> {
   late PageController _pageController;
+  final Set<String> _failedUrls = {};
   int _currentIndex = 0;
+
+  List<String> get _visibleImages =>
+      widget.images.where((u) => !_failedUrls.contains(u)).toList();
 
   @override
   void initState() {
@@ -3510,11 +3514,30 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
   @override
   void didUpdateWidget(covariant _WordHeroGallery oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_currentIndex >= widget.images.length) {
+    if (oldWidget.wordId != widget.wordId) {
+      _failedUrls.clear();
+    }
+    final vis = _visibleImages;
+    if (_currentIndex >= vis.length) {
       _currentIndex = 0;
-      if (_pageController.hasClients) {
+      if (_pageController.hasClients && vis.isNotEmpty) {
         _pageController.jumpToPage(0);
       }
+    }
+  }
+
+  void _markFailed(String url) {
+    if (!mounted) return;
+    if (_failedUrls.add(url)) {
+      setState(() {
+        final remaining = _visibleImages.length;
+        if (remaining > 0 && _currentIndex >= remaining) {
+          _currentIndex = remaining - 1;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(_currentIndex);
+          }
+        }
+      });
     }
   }
 
@@ -3524,13 +3547,15 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
     super.dispose();
   }
 
-  void _openLightbox(int initialIndex) {
+  void _openLightbox(int initialIndex, List<String> images) {
+    if (images.isEmpty) return;
+    final safeStart = initialIndex.clamp(0, images.length - 1);
     showDialog(
       context: context,
       barrierColor: Colors.black.withOpacity(0.92),
       builder: (dialogCtx) {
-        final lbController = PageController(initialPage: initialIndex);
-        int activeIdx = initialIndex;
+        final lbController = PageController(initialPage: safeStart);
+        int activeIdx = safeStart;
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return Dialog.fullscreen(
@@ -3539,7 +3564,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                 children: [
                   PageView.builder(
                     controller: lbController,
-                    itemCount: widget.images.length,
+                    itemCount: images.length,
                     onPageChanged: (idx) {
                       setDialogState(() => activeIdx = idx);
                     },
@@ -3549,7 +3574,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                       child: Center(
                         child: CachedMediaImage(
                           wordId: widget.wordId,
-                          imageUrl: widget.images[idx],
+                          imageUrl: images[idx],
                           fit: BoxFit.contain,
                         ),
                       ),
@@ -3570,7 +3595,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                       onPressed: () => Navigator.of(dialogCtx).pop(),
                     ),
                   ),
-                  if (widget.images.length >= 2)
+                  if (images.length >= 2)
                     Positioned(
                       top: 26,
                       left: 20,
@@ -3584,7 +3609,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '${activeIdx + 1} / ${widget.images.length}',
+                          '${activeIdx + 1} / ${images.length}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
@@ -3604,17 +3629,20 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
 
   @override
   Widget build(BuildContext context) {
-    final images = widget.images;
+    final images = _visibleImages;
     if (images.isEmpty) return const SizedBox.shrink();
+    final safeIndex = _currentIndex.clamp(0, images.length - 1);
     final hasMultiple = images.length >= 2;
-    final currentUrl = images[_currentIndex.clamp(0, images.length - 1)];
+    final currentUrl = images[safeIndex];
     final isPreferred = widget.preferredUrl == currentUrl;
+    final double heroHeight =
+        MediaQuery.of(context).size.width >= 600 ? 440 : 350;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SizedBox(
-          height: 290,
+          height: heroHeight,
           width: double.infinity,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(16),
@@ -3631,12 +3659,13 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                   itemBuilder: (_, idx) {
                     final url = images[idx];
                     return GestureDetector(
-                      onTap: () => _openLightbox(idx),
+                      onTap: () => _openLightbox(idx, images),
                       child: CachedMediaImage(
                         wordId: widget.wordId,
                         imageUrl: url,
                         width: double.infinity,
                         fit: BoxFit.contain,
+                        onLoadFailed: () => _markFailed(url),
                         errorBuilder: (context, error, stackTrace) => Container(
                           width: double.infinity,
                           color: Colors.grey.withOpacity(0.1),
@@ -3701,7 +3730,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          '${_currentIndex + 1} / ${images.length}',
+                          '${safeIndex + 1} / ${images.length}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 12,
@@ -3712,7 +3741,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                     ),
                   ),
                 // Left / Right navigation arrows for desktop/mouse convenience
-                if (hasMultiple && _currentIndex > 0)
+                if (hasMultiple && safeIndex > 0)
                   Positioned(
                     left: 10,
                     top: 0,
@@ -3735,7 +3764,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                       ),
                     ),
                   ),
-                if (hasMultiple && _currentIndex < images.length - 1)
+                if (hasMultiple && safeIndex < images.length - 1)
                   Positioned(
                     right: 10,
                     top: 0,
@@ -3763,16 +3792,16 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
           ),
         ),
         if (hasMultiple) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           SizedBox(
-            height: 52,
+            height: 64,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: images.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (_, idx) {
                 final thumbUrl = images[idx];
-                final isSelected = idx == _currentIndex;
+                final isSelected = idx == safeIndex;
                 final isThumbPreferred = widget.preferredUrl == thumbUrl;
                 return GestureDetector(
                   onTap: () {
@@ -3783,8 +3812,8 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                     );
                   },
                   child: Container(
-                    width: 68,
-                    height: 52,
+                    width: 86,
+                    height: 64,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
@@ -3803,6 +3832,7 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                             wordId: widget.wordId,
                             imageUrl: thumbUrl,
                             fit: BoxFit.cover,
+                            onLoadFailed: () => _markFailed(thumbUrl),
                           ),
                           if (isThumbPreferred)
                             Positioned(

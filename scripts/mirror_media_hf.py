@@ -115,6 +115,8 @@ def download_and_encrypt(item, out_root: str, key_b64: str, iv_b64: str, session
                 wait = int(r.headers.get("Retry-After", 4 * (attempt + 1)))
                 time.sleep(min(wait, 15))
                 continue
+            if r.status_code in (400, 403, 404) and "pixabay.com/get/" in url:
+                return ("dead", url, f"expired pixabay status={r.status_code}")
             if r.status_code != 200 or not is_valid_image_bytes(r.content):
                 return ("skip", url, f"status={r.status_code} len={len(r.content)}")
             enc = encrypt_bytes_aes_cbc(r.content, key_b64, iv_b64)
@@ -186,7 +188,7 @@ def main():
         has_local_card = (seg.startswith("concept_") or "_concept_" in seg) and os.path.exists(
             os.path.join("data_cache", "concept_cards", seg)
         )
-        if rel in recent_failed and not has_local_card:
+        if rel in recent_failed and not has_local_card and "pixabay.com/get/" not in url:
             skipped_recent_fail += 1
             continue
         parent = posixpath.dirname(rel)
@@ -217,20 +219,27 @@ def main():
         ok_count = 0
         skip_count = 0
         err_count = 0
+        dead_count = 0
         ok_rels = []
+        dead_urls = []
+        dead_rels = []
         failed_rows = []
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
             futs = {
-                pool.submit(download_and_encrypt, item, tmp_dir, args.encrypt_key, args.encrypt_iv, session): item[1]
+                pool.submit(download_and_encrypt, item, tmp_dir, args.encrypt_key, args.encrypt_iv, session): item
                 for item in todo
             }
             for idx, fut in enumerate(concurrent.futures.as_completed(futs), 1):
-                rel = futs[fut]
+                url, rel = futs[fut]
                 status, _, _ = fut.result()
                 if status == "ok":
                     ok_count += 1
                     ok_rels.append((rel,))
+                elif status == "dead":
+                    dead_count += 1
+                    dead_urls.append((url,))
+                    dead_rels.append((rel,))
                 elif status == "skip":
                     skip_count += 1
                     failed_rows.append((rel, "skip", now_ts))
@@ -238,8 +247,12 @@ def main():
                     err_count += 1
                     failed_rows.append((rel, "err", now_ts))
                 if idx % 100 == 0 or idx == len(todo):
-                    print(f"  Progress {idx}/{len(todo)} (ok={ok_count}, skip={skip_count}, err={err_count})")
+                    print(f"  Progress {idx}/{len(todo)} (ok={ok_count}, dead={dead_count}, skip={skip_count}, err={err_count})")
 
+        if dead_urls:
+            conn.executemany("DELETE FROM word_images WHERE original_url = ?", dead_urls)
+            conn.executemany("DELETE FROM media_mirror_attempts WHERE relpath = ?", dead_rels)
+            print(f"Pruned {len(dead_urls)} permanently expired Pixabay URL(s) from word_images.")
         if ok_rels:
             conn.executemany("DELETE FROM media_mirror_attempts WHERE relpath = ?", ok_rels)
         if failed_rows:

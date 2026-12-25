@@ -9,6 +9,7 @@ class CachedMediaImage extends StatefulWidget {
   final double? height;
   final BoxFit? fit;
   final Widget Function(BuildContext, Object, StackTrace?)? errorBuilder;
+  final VoidCallback? onLoadFailed;
 
   const CachedMediaImage({
     super.key,
@@ -18,6 +19,7 @@ class CachedMediaImage extends StatefulWidget {
     this.height,
     this.fit,
     this.errorBuilder,
+    this.onLoadFailed,
   });
 
   @override
@@ -27,6 +29,24 @@ class CachedMediaImage extends StatefulWidget {
 class _CachedMediaImageState extends State<CachedMediaImage> {
   File? _localFile;
   String? _fallbackUrl;
+  bool _cacheCheckDone = false;
+  bool _networkFailed = false;
+  bool _notifiedFailure = false;
+
+  void _notifyFailureOnce() {
+    if (_notifiedFailure ||
+        !_cacheCheckDone ||
+        _localFile != null ||
+        widget.onLoadFailed == null) {
+      return;
+    }
+    _notifiedFailure = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.onLoadFailed?.call();
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -35,6 +55,7 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
         MediaCacheService.getLocalFileSync(widget.wordId, widget.imageUrl);
     if (syncFile != null) {
       _localFile = syncFile;
+      _cacheCheckDone = true;
     } else {
       _checkLocalCache();
     }
@@ -44,12 +65,17 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
     final file =
         await MediaCacheService.getLocalFile(widget.wordId, widget.imageUrl);
     if (file != null && await file.exists() && await file.length() > 0) {
-      if (mounted) setState(() => _localFile = file);
+      if (mounted) {
+        setState(() {
+          _localFile = file;
+          _cacheCheckDone = true;
+        });
+      }
       return;
     }
 
     bool resolved = false;
-    Future.delayed(const Duration(milliseconds: 1200), () {
+    Future.delayed(const Duration(milliseconds: 2500), () {
       if (!resolved &&
           mounted &&
           _localFile == null &&
@@ -65,10 +91,15 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
     resolved = true;
 
     if (mounted) {
+      _cacheCheckDone = true;
       if (cachedFile != null) {
         setState(() => _localFile = cachedFile);
-      } else if (_fallbackUrl == null) {
-        setState(() => _fallbackUrl = widget.imageUrl);
+      } else {
+        if (_fallbackUrl == null) {
+          setState(() => _fallbackUrl = widget.imageUrl);
+        } else if (_networkFailed) {
+          _notifyFailureOnce();
+        }
       }
     }
   }
@@ -78,6 +109,10 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
     Object error,
     StackTrace? stackTrace,
   ) {
+    if (_localFile == null) {
+      _networkFailed = true;
+      _notifyFailureOnce();
+    }
     if (widget.errorBuilder != null) {
       return widget.errorBuilder!(context, error, stackTrace);
     }
@@ -104,6 +139,9 @@ class _CachedMediaImageState extends State<CachedMediaImage> {
       setState(() {
         _localFile = syncFile;
         _fallbackUrl = null;
+        _cacheCheckDone = syncFile != null;
+        _networkFailed = false;
+        _notifiedFailure = false;
       });
       if (syncFile == null) {
         _checkLocalCache();

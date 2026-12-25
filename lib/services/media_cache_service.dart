@@ -146,7 +146,7 @@ class MediaCacheService {
     try {
       final response = await http
           .get(Uri.parse(hfUrl))
-          .timeout(const Duration(milliseconds: 3500));
+          .timeout(const Duration(milliseconds: 6000));
       if (response.statusCode != 200) return null;
 
       final plainBytes = EncryptionService.decryptBytes(response.bodyBytes);
