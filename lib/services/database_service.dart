@@ -1,8 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
+import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'encryption_service.dart';
+
+String _decodeGzipUtf8(Uint8List bytes) {
+  return utf8.decode(GZipDecoder().decodeBytes(bytes));
+}
 
 class DictWord {
   final int id;
@@ -134,9 +139,18 @@ class DatabaseService {
   }
 
   static Future<String> _loadAssetTextOrEncrypted(
+    String gzAssetPath,
     String plainAssetPath,
     String encAssetPath,
   ) async {
+    try {
+      final byteData = await rootBundle.load(gzAssetPath);
+      final bytes = byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      );
+      return await compute(_decodeGzipUtf8, bytes);
+    } catch (_) {}
     try {
       return await rootBundle.loadString(plainAssetPath);
     } catch (_) {
@@ -149,6 +163,7 @@ class DatabaseService {
 
   static Future<void> init() async {
     final jsonString = await _loadAssetTextOrEncrypted(
+      'assets/word_dictionary.json.gz',
       'assets/word_dictionary.json',
       'assets/word_dictionary.json.enc',
     );
@@ -157,6 +172,7 @@ class DatabaseService {
 
     try {
       final rankString = await _loadAssetTextOrEncrypted(
+        'assets/data/frequency_ranking.json.gz',
         'assets/data/frequency_ranking.json',
         'assets/data/frequency_ranking.json.enc',
       );
@@ -167,6 +183,7 @@ class DatabaseService {
 
     try {
       final lemmaString = await _loadAssetTextOrEncrypted(
+        'assets/data/lemma_map.json.gz',
         'assets/data/lemma_map.json',
         'assets/data/lemma_map.json.enc',
       );

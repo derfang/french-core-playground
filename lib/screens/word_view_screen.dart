@@ -13,6 +13,10 @@ import '../services/database_service.dart';
 import '../services/settings_service.dart';
 import '../services/media_cache_service.dart';
 import '../services/translation_service.dart';
+import '../services/encryption_service.dart';
+import '../services/firebase_service.dart';
+import '../services/review_question_service.dart';
+import 'login_screen.dart';
 import '../l10n/app_strings.dart';
 import '../models/word.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -62,6 +66,7 @@ class _WordViewScreenState extends State<WordViewScreen>
   int _currentVideoPositionMs = 0;
 
   bool _isLoading = true;
+  bool _isCloudFallback = false;
   String _error = '';
   static WordCardLayout get _defaultCardLayout {
     final saved = SettingsService().wordCardLayout;
@@ -200,11 +205,39 @@ class _WordViewScreenState extends State<WordViewScreen>
       final json = await WordApiService.fetchWordData(
         widget.wordId.toString(),
         wordText: widget.wordText,
+        onBackgroundUpdate: (freshJson) {
+          if (!mounted) return;
+          final freshData = WordData.fromJson(widget.wordId, freshJson);
+          if (freshData.senses.isEmpty) return;
+          MediaCacheService.cacheWordMedia(widget.wordId, freshData);
+          final targetLang = SettingsService().translationLanguage;
+          setState(() {
+            _wordData = freshData;
+            _isCloudFallback = false;
+            if (targetLang == 'en' &&
+                freshData.englishMeaning.trim().isNotEmpty) {
+              _translatedWord = freshData.englishMeaning.trim();
+            }
+          });
+        },
       );
 
       final data = WordData.fromJson(widget.wordId, json);
 
       if (data.senses.isEmpty) {
+        final dictWord = DatabaseService.getWordById(widget.wordId);
+        if (dictWord != null) {
+          final fallback = ReviewQuestionService.buildFallbackWordData(dictWord);
+          if (mounted) {
+            setState(() {
+              _wordData = fallback;
+              _isCloudFallback = true;
+              _isLoading = false;
+              _error = '';
+            });
+          }
+          return;
+        }
         if (mounted) {
           setState(() {
             _isLoading = false;
@@ -225,6 +258,7 @@ class _WordViewScreenState extends State<WordViewScreen>
         final targetLang = SettingsService().translationLanguage;
         setState(() {
           _wordData = data;
+          _isCloudFallback = false;
           if (targetLang == 'en' && data.englishMeaning.trim().isNotEmpty) {
             _translatedWord = data.englishMeaning.trim();
           }
@@ -239,6 +273,17 @@ class _WordViewScreenState extends State<WordViewScreen>
         _playAudio(isQuebec: SettingsService().preferQuebecAccent, useGoogleTts: false);
       }
     } catch (e) {
+      final dictWord = DatabaseService.getWordById(widget.wordId);
+      if (dictWord != null && mounted) {
+        final fallback = ReviewQuestionService.buildFallbackWordData(dictWord);
+        setState(() {
+          _wordData = fallback;
+          _isCloudFallback = true;
+          _isLoading = false;
+          _error = '';
+        });
+        return;
+      }
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -1029,15 +1074,16 @@ class _WordViewScreenState extends State<WordViewScreen>
     final data = _wordData;
 
     final List<String> availableImages = data?.allImageUrls ?? const [];
-    String? displayImageUrl;
-    if (data != null && availableImages.isNotEmpty) {
-      String? preferredUrl = ProgressService().getPreferredImage(widget.wordId);
-      if (preferredUrl != null && availableImages.contains(preferredUrl)) {
-        displayImageUrl = preferredUrl;
-      } else {
-        displayImageUrl = availableImages.first;
-      }
+    final String? preferredUrl = ProgressService().getPreferredImage(
+      widget.wordId,
+    );
+    final List<String> orderedImages = List<String>.from(availableImages);
+    if (preferredUrl != null && orderedImages.contains(preferredUrl)) {
+      orderedImages.remove(preferredUrl);
+      orderedImages.insert(0, preferredUrl);
     }
+    final String? heroCoverUrl =
+        orderedImages.isNotEmpty ? orderedImages.first : null;
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -1195,33 +1241,20 @@ class _WordViewScreenState extends State<WordViewScreen>
                         padding: const EdgeInsets.fromLTRB(24, 0, 24, 120),
                         sliver: SliverList(
                           delegate: SliverChildListDelegate([
-                            if (displayImageUrl != null) ...[
-                              ConstrainedBox(
-                                constraints: BoxConstraints(maxHeight: 400),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: CachedMediaImage(
-                                    wordId: widget.wordId,
-                                    imageUrl: displayImageUrl,
-                                    width: double.infinity,
-                                    fit: BoxFit.contain,
-                                    errorBuilder:
-                                        (context, error, stackTrace) =>
-                                            Container(
-                                              width: double.infinity,
-                                              color: Colors.grey.withOpacity(
-                                                0.1,
-                                              ),
-                                              child: Icon(
-                                                Icons.broken_image,
-                                                color: Colors.grey,
-                                                size: 40,
-                                              ),
-                                            ),
-                                  ),
-                                ),
+                            if (_isCloudFallback) ...[
+                              _buildCloudFallbackBanner(theme),
+                              const SizedBox(height: 16),
+                            ],
+                            if (orderedImages.isNotEmpty) ...[
+                              _WordHeroGallery(
+                                wordId: widget.wordId,
+                                images: orderedImages,
+                                preferredUrl: preferredUrl,
+                                onPreferredChanged: () {
+                                  if (mounted) setState(() {});
+                                },
                               ),
-                              SizedBox(height: 32),
+                              const SizedBox(height: 24),
                             ],
                             if (_translatedWord != null &&
                                 _translatedWord!.isNotEmpty) ...[
@@ -1381,6 +1414,8 @@ class _WordViewScreenState extends State<WordViewScreen>
                                             child: _buildSenseCard(
                                               data.senses[i],
                                               theme,
+                                              senseIndex: i,
+                                              heroCoverUrl: heroCoverUrl,
                                             ),
                                           ),
                                       ],
@@ -1404,6 +1439,8 @@ class _WordViewScreenState extends State<WordViewScreen>
                                             child: _buildSenseCard(
                                               data.senses[i],
                                               theme,
+                                              senseIndex: i,
+                                              heroCoverUrl: heroCoverUrl,
                                             ),
                                           ),
                                       ],
@@ -1415,13 +1452,23 @@ class _WordViewScreenState extends State<WordViewScreen>
                               SlidingCardsView(
                                 itemCount: data.senses.length,
                                 itemBuilder: (context, index) =>
-                                    _buildSenseCard(data.senses[index], theme),
+                                    _buildSenseCard(
+                                      data.senses[index],
+                                      theme,
+                                      senseIndex: index,
+                                      heroCoverUrl: heroCoverUrl,
+                                    ),
                               )
                             else
-                              ...data.senses.map(
-                                (sense) => Padding(
+                              ...data.senses.asMap().entries.map(
+                                (entry) => Padding(
                                   padding: const EdgeInsets.only(bottom: 24.0),
-                                  child: _buildSenseCard(sense, theme),
+                                  child: _buildSenseCard(
+                                    entry.value,
+                                    theme,
+                                    senseIndex: entry.key,
+                                    heroCoverUrl: heroCoverUrl,
+                                  ),
                                 ),
                               ),
 
@@ -2667,7 +2714,85 @@ class _WordViewScreenState extends State<WordViewScreen>
     );
   }
 
-  Widget _buildSenseCard(WordSense sense, ThemeData theme) {
+  Widget _buildCloudFallbackBanner(ThemeData theme) {
+    final signedOut = !EncryptionService.isInitialized;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: signedOut
+            ? const Color(0xFF6366F1).withOpacity(0.16)
+            : Colors.amber.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: signedOut
+              ? const Color(0xFF818CF8).withOpacity(0.45)
+              : Colors.amberAccent.withOpacity(0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            signedOut ? Icons.lock_outline_rounded : Icons.cloud_off_rounded,
+            color: signedOut ? const Color(0xFFA5B4FC) : Colors.amberAccent,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              signedOut
+                  ? AppStrings.t(
+                      'Sign in to load full examples, idioms & audio from the cloud.',
+                      'Connectez-vous pour charger tous les exemples, expressions et audios depuis le cloud.',
+                    )
+                  : AppStrings.t(
+                      'Offline — connect to load full examples, idioms & images.',
+                      'Hors ligne — connectez-vous pour charger les exemples, expressions et images.',
+                    ),
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: () async {
+              if (signedOut) {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => LoginScreen()),
+                );
+                await AppFirebaseService.syncEncryptionKeysFromFirestore();
+              }
+              if (mounted) {
+                setState(() {
+                  _isLoading = true;
+                  _error = '';
+                });
+                _loadData();
+              }
+            },
+            child: Text(
+              signedOut
+                  ? AppStrings.t('Sign In', 'Se connecter')
+                  : AppStrings.t('Retry', 'Réessayer'),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSenseCard(
+    WordSense sense,
+    ThemeData theme, {
+    int senseIndex = -1,
+    String? heroCoverUrl,
+  }) {
+    final bool hasSenseImage =
+        sense.imageUrl != null && sense.imageUrl!.trim().isNotEmpty;
+    final bool isDuplicateOfHero =
+        senseIndex == 0 &&
+        heroCoverUrl != null &&
+        sense.imageUrl?.trim() == heroCoverUrl.trim();
     return Container(
       padding: EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -2678,9 +2803,9 @@ class _WordViewScreenState extends State<WordViewScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (sense.imageUrl != null && sense.imageUrl!.isNotEmpty)
+          if (hasSenseImage && !isDuplicateOfHero)
             Container(
-              margin: const EdgeInsets.only(top: 16),
+              margin: const EdgeInsets.only(bottom: 14),
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(12),
@@ -3355,6 +3480,361 @@ class _WordViewScreenState extends State<WordViewScreen>
   }
 }
 
+class _WordHeroGallery extends StatefulWidget {
+  final int wordId;
+  final List<String> images;
+  final String? preferredUrl;
+  final VoidCallback onPreferredChanged;
+
+  const _WordHeroGallery({
+    required this.wordId,
+    required this.images,
+    required this.preferredUrl,
+    required this.onPreferredChanged,
+  });
+
+  @override
+  State<_WordHeroGallery> createState() => _WordHeroGalleryState();
+}
+
+class _WordHeroGalleryState extends State<_WordHeroGallery> {
+  late PageController _pageController;
+  int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WordHeroGallery oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_currentIndex >= widget.images.length) {
+      _currentIndex = 0;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _openLightbox(int initialIndex) {
+    showDialog(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.92),
+      builder: (dialogCtx) {
+        final lbController = PageController(initialPage: initialIndex);
+        int activeIdx = initialIndex;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return Dialog.fullscreen(
+              backgroundColor: Colors.transparent,
+              child: Stack(
+                children: [
+                  PageView.builder(
+                    controller: lbController,
+                    itemCount: widget.images.length,
+                    onPageChanged: (idx) {
+                      setDialogState(() => activeIdx = idx);
+                    },
+                    itemBuilder: (_, idx) => InteractiveViewer(
+                      minScale: 1,
+                      maxScale: 4,
+                      child: Center(
+                        child: CachedMediaImage(
+                          wordId: widget.wordId,
+                          imageUrl: widget.images[idx],
+                          fit: BoxFit.contain,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 20,
+                    right: 20,
+                    child: IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                        size: 28,
+                      ),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Colors.black54,
+                      ),
+                      onPressed: () => Navigator.of(dialogCtx).pop(),
+                    ),
+                  ),
+                  if (widget.images.length >= 2)
+                    Positioned(
+                      top: 26,
+                      left: 20,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${activeIdx + 1} / ${widget.images.length}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = widget.images;
+    if (images.isEmpty) return const SizedBox.shrink();
+    final hasMultiple = images.length >= 2;
+    final currentUrl = images[_currentIndex.clamp(0, images.length - 1)];
+    final isPreferred = widget.preferredUrl == currentUrl;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 290,
+          width: double.infinity,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(color: Colors.black.withOpacity(0.18)),
+                PageView.builder(
+                  controller: _pageController,
+                  itemCount: images.length,
+                  onPageChanged: (idx) {
+                    setState(() => _currentIndex = idx);
+                  },
+                  itemBuilder: (_, idx) {
+                    final url = images[idx];
+                    return GestureDetector(
+                      onTap: () => _openLightbox(idx),
+                      child: CachedMediaImage(
+                        wordId: widget.wordId,
+                        imageUrl: url,
+                        width: double.infinity,
+                        fit: BoxFit.contain,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          width: double.infinity,
+                          color: Colors.grey.withOpacity(0.1),
+                          child: const Icon(
+                            Icons.broken_image,
+                            color: Colors.grey,
+                            size: 40,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                // Top-left Preferred Cover star button
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: Tooltip(
+                    message: AppStrings.t(
+                      'Set as cover image',
+                      'Définir comme image principale',
+                    ),
+                    child: Material(
+                      color: Colors.black.withOpacity(0.55),
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () async {
+                          await ProgressService().setPreferredImage(
+                            widget.wordId,
+                            currentUrl,
+                          );
+                          widget.onPreferredChanged();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            isPreferred
+                                ? Icons.star_rounded
+                                : Icons.star_border_rounded,
+                            color: isPreferred ? Colors.amber : Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                // Top-right 1 / N pill counter
+                if (hasMultiple)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.6),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${_currentIndex + 1} / ${images.length}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Left / Right navigation arrows for desktop/mouse convenience
+                if (hasMultiple && _currentIndex > 0)
+                  Positioned(
+                    left: 10,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton(
+                        icon: const Icon(
+                          Icons.chevron_left_rounded,
+                          color: Colors.white,
+                        ),
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.45),
+                        ),
+                        onPressed: () {
+                          _pageController.previousPage(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOut,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                if (hasMultiple && _currentIndex < images.length - 1)
+                  Positioned(
+                    right: 10,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton(
+                        icon: const Icon(
+                          Icons.chevron_right_rounded,
+                          color: Colors.white,
+                        ),
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.45),
+                        ),
+                        onPressed: () {
+                          _pageController.nextPage(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOut,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (hasMultiple) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 52,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: images.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final thumbUrl = images[idx];
+                final isSelected = idx == _currentIndex;
+                final isThumbPreferred = widget.preferredUrl == thumbUrl;
+                return GestureDetector(
+                  onTap: () {
+                    _pageController.animateToPage(
+                      idx,
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOut,
+                    );
+                  },
+                  child: Container(
+                    width: 68,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSelected
+                            ? Colors.cyanAccent
+                            : Colors.white.withOpacity(0.18),
+                        width: isSelected ? 2.2 : 1,
+                      ),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          CachedMediaImage(
+                            wordId: widget.wordId,
+                            imageUrl: thumbUrl,
+                            fit: BoxFit.cover,
+                          ),
+                          if (isThumbPreferred)
+                            Positioned(
+                              top: 2,
+                              right: 2,
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: const BoxDecoration(
+                                  color: Colors.black54,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.star_rounded,
+                                  color: Colors.amber,
+                                  size: 11,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 class SelectableImage extends StatefulWidget {
   final String imageUrl;
   final BoxFit fit;
@@ -3387,8 +3867,9 @@ class _SelectableImageState extends State<SelectableImage> {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          Image.network(
-            widget.imageUrl,
+          CachedMediaImage(
+            wordId: widget.wordId,
+            imageUrl: widget.imageUrl,
             width: double.infinity,
             fit: widget.fit,
             errorBuilder: (context, error, stackTrace) => Container(

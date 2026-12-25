@@ -134,12 +134,12 @@ jobs:
         run: |
           python scripts/mirror_media_hf.py --workers 4
 
-      - name: Export Bundled Assets & Encrypted API Payloads
+      - name: Export Lightweight Index & Encrypted API Payloads
         env:
           API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
           API_ENC_IV: ${{ secrets.API_ENC_IV }}
         run: |
-          python scripts/export_bundle.py --bundled-limit 1000 --api-out-dir api_out
+          python scripts/export_bundle.py --bundled-limit 0 --api-out-dir api_out
 
       - name: Verify Dataset Integrity & Flag Coverage Gaps
         env:
@@ -159,20 +159,27 @@ jobs:
             data_cache/audit_report.md
           retention-days: 14
 
-      - name: Publish Encrypted Words to api Branch
+      - name: Publish Encrypted Words, Manifest & Versions to api Branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          rm -rf /tmp/api_publish
-          mkdir -p /tmp/api_publish
+          rm -rf /tmp/api_publish /tmp/assets_index_backup
+          mkdir -p /tmp/api_publish /tmp/assets_index_backup
           cp -r api_out/words /tmp/api_publish/words
+          cp api_out/manifest.json /tmp/api_publish/manifest.json
+          cp api_out/versions.bin /tmp/api_publish/versions.bin
+          cp assets/word_dictionary.json.gz /tmp/assets_index_backup/word_dictionary.json.gz
+          cp -r assets/data /tmp/assets_index_backup/data
+          cp -r assets/lists /tmp/assets_index_backup/lists
           git checkout --orphan api-publish
           git rm -rf --quiet . || true
           mv /tmp/api_publish/words ./words
-          git add words
+          mv /tmp/api_publish/manifest.json ./manifest.json
+          mv /tmp/api_publish/versions.bin ./versions.bin
+          git add words manifest.json versions.bin
           git commit -m "api: publish verified encrypted French word payloads"
           git push --force origin HEAD:api
-          rm -rf words api_out
+          rm -rf words manifest.json versions.bin api_out
           git checkout -f main
 
       - name: Auto-Commit Index Assets & Curriculums to main
@@ -180,7 +187,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git pull --rebase origin main
-          git add assets/word_dictionary.json assets/data/ assets/lists/
+          if [ -d /tmp/assets_index_backup ]; then
+            cp /tmp/assets_index_backup/word_dictionary.json.gz assets/word_dictionary.json.gz
+            rm -rf assets/data assets/lists
+            cp -r /tmp/assets_index_backup/data assets/data
+            cp -r /tmp/assets_index_backup/lists assets/lists
+            rm -rf /tmp/assets_index_backup
+          fi
+          git add assets/word_dictionary.json.gz assets/data/ assets/lists/
           if ! git diff --cached --quiet; then
             TOTAL=$(python -c "import sqlite3; c=sqlite3.connect('data_cache/master_fr.db'); print(c.execute('SELECT COUNT(*) FROM words').fetchone()[0])")
             git commit -m "data: scale index & curriculums to $TOTAL verified lemmas [skip ci]"

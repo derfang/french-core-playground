@@ -13,6 +13,7 @@ import 'services/media_cache_service.dart';
 import 'services/progress_service.dart';
 import 'services/settings_service.dart';
 import 'services/sync_service.dart';
+import 'services/word_api_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -138,6 +139,9 @@ class _SplashLoadingScreenState extends State<SplashLoadingScreen> {
     await DatabaseService.init();
     await ProgressService().init();
     await MediaCacheService.getAppDocsPath();
+    WordApiService.loadCachedVersions()
+        .then((_) => WordApiService.syncCloudManifest())
+        .catchError((_) => false);
 
     if (mounted) {
       Navigator.of(context).pushReplacement(

@@ -12,13 +12,26 @@ Exports `data_cache/master_fr.db` into `assets/` for local-first Flutter develop
 
 import argparse
 import base64
+from datetime import datetime, timezone
+import gzip
+import hashlib
 import json
 import os
+import shutil
 import sqlite3
+import struct
 import uuid
+import zlib
 
 DB_PATH = "data_cache/master_fr.db"
 ASSETS_DIR = "assets"
+
+
+def write_json_gz(path_gz: str, obj):
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    with open(path_gz, "wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=raw_f, mtime=0) as gz_f:
+            gz_f.write(raw)
 
 
 def encrypt_aes_cbc(raw_bytes: bytes, key_b64: str, iv_b64: str) -> bytes:
@@ -37,8 +50,9 @@ def main():
     parser = argparse.ArgumentParser(description="Export Flutter assets & optional encrypted API payloads.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--assets-dir", default=ASSETS_DIR)
-    parser.add_argument("--bundled-limit", type=int, default=1000, help="Max rank to keep bundled in assets/words/")
-    parser.add_argument("--api-out-dir", default=None, help="Optional dir to write {id}.enc payloads for remote api branch")
+    parser.add_argument("--bundled-limit", type=int, default=0, help="Max rank to keep bundled in assets/words/ (0 = cloud-first)")
+    parser.add_argument("--no-gzip-index", action="store_true", help="Write uncompressed startup index JSONs instead of .json.gz")
+    parser.add_argument("--api-out-dir", default=None, help="Optional dir to write {id}.enc, manifest.json, and versions.bin for remote api branch")
     parser.add_argument("--encrypt-key", default=os.environ.get("API_ENC_KEY"))
     parser.add_argument("--encrypt-iv", default=os.environ.get("API_ENC_IV"))
     args = parser.parse_args()
@@ -46,7 +60,8 @@ def main():
     assets_dir = args.assets_dir
     os.makedirs(f"{assets_dir}/data", exist_ok=True)
     os.makedirs(f"{assets_dir}/lists", exist_ok=True)
-    os.makedirs(f"{assets_dir}/words", exist_ok=True)
+    if args.bundled_limit > 0:
+        os.makedirs(f"{assets_dir}/words", exist_ok=True)
 
     api_words_dir = None
     if args.api_out_dir:
@@ -72,6 +87,7 @@ def main():
     verb_ids = []
     noun_ids = []
     homophone_ids = []
+    rev_by_id = {}
 
     words_without_examples = 0
     total_senses_exported = 0
@@ -256,17 +272,36 @@ def main():
             for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
         ]
 
-        # Images (main + per-sense ZannSenses, preferring real stock photos before concept cards)
+        # Images (main + per-sense ZannSenses, preferring real stock photos and hiding concept cards when real photos exist)
         cols_img = {r[1] for r in cur.execute("PRAGMA table_info(word_images)").fetchall()}
-        if "sense_index" in cols_img:
-            im_rows = cur.execute(
+        if "sense_index" in cols_img and "source" in cols_img:
+            im_rows_raw = cur.execute(
                 """
-                SELECT coalesce(sense_index, 0), original_url
+                SELECT coalesce(sense_index, 0), original_url, coalesce(source, '')
                 FROM word_images
                 WHERE word_id = ?
                 ORDER BY CASE WHEN source = 'concept_card' THEN 1 ELSE 0 END ASC,
                          sense_index ASC,
                          id ASC
+                """,
+                (wid,),
+            ).fetchall()
+            has_real_photo = any(
+                (src or "") != "concept_card" and (u or "").strip()
+                for _, u, src in im_rows_raw
+            )
+            im_rows = [
+                (s_idx_img, u)
+                for s_idx_img, u, src in im_rows_raw
+                if not has_real_photo or (src or "") != "concept_card"
+            ]
+        elif "sense_index" in cols_img:
+            im_rows = cur.execute(
+                """
+                SELECT coalesce(sense_index, 0), original_url
+                FROM word_images
+                WHERE word_id = ?
+                ORDER BY sense_index ASC, id ASC
                 """,
                 (wid,),
             ).fetchall()
@@ -338,8 +373,13 @@ def main():
             "GalleryImages": gallery_imgs[:6],
         }
 
-        payload_str = json.dumps(payload, ensure_ascii=False)
-        if rank <= args.bundled_limit:
+        canonical_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        rev = (zlib.crc32(canonical_str.encode("utf-8")) & 0xFFFF) or 1
+        payload["Rev"] = rev
+        rev_by_id[wid] = rev
+
+        payload_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if args.bundled_limit > 0 and rank <= args.bundled_limit:
             with open(f"{assets_dir}/words/{wid}.json", "w", encoding="utf-8") as wf:
                 wf.write(payload_str)
         if api_words_dir:
@@ -351,21 +391,45 @@ def main():
             with open(os.path.join(api_words_dir, f"{wid}.enc"), "wb") as ef:
                 ef.write(enc_bytes)
 
-    # Prune any bundled files beyond bundled_limit if re-exporting cleanly
-    bundled_set = {wid for wid, _, _, rank, *_ in words if rank <= args.bundled_limit}
-    for existing_name in os.listdir(f"{assets_dir}/words"):
-        if existing_name.endswith(".json"):
-            stem = existing_name[:-5]
-            if stem.isdigit() and int(stem) not in bundled_set:
-                os.remove(os.path.join(f"{assets_dir}/words", existing_name))
+    # Prune bundled files beyond bundled_limit (or remove assets/words/ when bundled_limit == 0)
+    words_dir = f"{assets_dir}/words"
+    if args.bundled_limit > 0 and os.path.isdir(words_dir):
+        bundled_set = {wid for wid, _, _, rank, *_ in words if rank <= args.bundled_limit}
+        for existing_name in os.listdir(words_dir):
+            if existing_name.endswith(".json"):
+                stem = existing_name[:-5]
+                if stem.isdigit() and int(stem) not in bundled_set:
+                    os.remove(os.path.join(words_dir, existing_name))
+    elif os.path.isdir(words_dir):
+        shutil.rmtree(words_dir, ignore_errors=True)
 
-    # Write core index files
-    with open(f"{assets_dir}/word_dictionary.json", "w", encoding="utf-8") as f:
-        json.dump(dict_entries, f, ensure_ascii=False)
+    # Write versions.bin (FCV1 + uint32 max_id + uint16[max_id]) & manifest.json for cloud freshness sync
+    manifest_summary = ""
+    if api_words_dir:
+        max_id = max(rev_by_id.keys(), default=0)
+        versions_buf = bytearray(b"FCV1") + struct.pack("<I", max_id)
+        for wid_slot in range(1, max_id + 1):
+            versions_buf += struct.pack("<H", rev_by_id.get(wid_slot, 0))
+        versions_path = os.path.join(args.api_out_dir, "versions.bin")
+        with open(versions_path, "wb") as vf:
+            vf.write(versions_buf)
+        bundle_hash = hashlib.sha256(versions_buf).hexdigest()[:16]
+        manifest = {
+            "version": 1,
+            "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "wordCount": len(words),
+            "maxWordId": max_id,
+            "bundleHash": bundle_hash,
+        }
+        manifest_path = os.path.join(args.api_out_dir, "manifest.json")
+        with open(manifest_path, "w", encoding="utf-8") as mf:
+            json.dump(manifest, mf, separators=(",", ":"))
+        manifest_summary = (
+            f"manifest.json          : hash={bundle_hash}, words={len(words)}, maxId={max_id} | "
+            f"versions.bin: {len(versions_buf)/1024:.1f} KB"
+        )
 
-    with open(f"{assets_dir}/data/frequency_ranking.json", "w", encoding="utf-8") as f:
-        json.dump(freq_ids, f)
-
+    # Write core index files (gzipped by default for minimal app bundle size)
     # Lemma map: form -> word_id (prefer higher-frequency/lower-id lemma on collision)
     lemma_map = {}
     for form, wid in cur.execute(
@@ -382,8 +446,30 @@ def main():
     for wid, lem in cur.execute("SELECT id, lemma FROM words ORDER BY rank ASC"):
         lemma_map[lem.lower()] = wid
 
-    with open(f"{assets_dir}/data/lemma_map.json", "w", encoding="utf-8") as f:
-        json.dump(lemma_map, f, ensure_ascii=False)
+    if not args.no_gzip_index:
+        write_json_gz(f"{assets_dir}/word_dictionary.json.gz", dict_entries)
+        write_json_gz(f"{assets_dir}/data/frequency_ranking.json.gz", freq_ids)
+        write_json_gz(f"{assets_dir}/data/lemma_map.json.gz", lemma_map)
+        for stale in (
+            f"{assets_dir}/word_dictionary.json",
+            f"{assets_dir}/data/frequency_ranking.json",
+            f"{assets_dir}/data/lemma_map.json",
+        ):
+            if os.path.exists(stale):
+                os.remove(stale)
+        dict_label = f"word_dictionary.json.gz: {len(dict_entries)} words ({os.path.getsize(f'{assets_dir}/word_dictionary.json.gz') / 1024:.1f} KB)"
+        lem_label = f"lemma_map.json.gz      : {len(lemma_map)} surface forms ({os.path.getsize(f'{assets_dir}/data/lemma_map.json.gz') / 1024:.1f} KB)"
+        freq_label = f"frequency_ranking.gz   : {len(freq_ids)} ranked IDs ({os.path.getsize(f'{assets_dir}/data/frequency_ranking.json.gz') / 1024:.1f} KB)"
+    else:
+        with open(f"{assets_dir}/word_dictionary.json", "w", encoding="utf-8") as f:
+            json.dump(dict_entries, f, ensure_ascii=False)
+        with open(f"{assets_dir}/data/frequency_ranking.json", "w", encoding="utf-8") as f:
+            json.dump(freq_ids, f)
+        with open(f"{assets_dir}/data/lemma_map.json", "w", encoding="utf-8") as f:
+            json.dump(lemma_map, f, ensure_ascii=False)
+        dict_label = f"word_dictionary.json   : {len(dict_entries)} words ({os.path.getsize(f'{assets_dir}/word_dictionary.json') / 1024:.1f} KB)"
+        lem_label = f"lemma_map.json         : {len(lemma_map)} surface forms ({os.path.getsize(f'{assets_dir}/data/lemma_map.json') / 1024:.1f} KB)"
+        freq_label = f"frequency_ranking.json : {len(freq_ids)} ranked IDs ({os.path.getsize(f'{assets_dir}/data/frequency_ranking.json') / 1024:.1f} KB)"
 
     # Curriculums
     curriculums = {
@@ -408,18 +494,17 @@ def main():
             json.dump({"uw": ",".join(str(x) for x in id_list)}, f)
 
     # Final audit
-    word_files = os.listdir(f"{assets_dir}/words")
+    word_files = os.listdir(words_dir) if os.path.isdir(words_dir) else []
     api_files = os.listdir(api_words_dir) if api_words_dir else []
-    dict_kb = os.path.getsize(f"{assets_dir}/word_dictionary.json") / 1024
-    lem_kb = os.path.getsize(f"{assets_dir}/data/lemma_map.json") / 1024
 
     print("\n=== Phase 1 Export & Audit Complete ===")
-    print(f"word_dictionary.json   : {len(dict_entries)} words ({dict_kb:.1f} KB)")
-    print(f"frequency_ranking.json : {len(freq_ids)} ranked IDs")
-    print(f"lemma_map.json         : {len(lemma_map)} surface forms ({lem_kb:.1f} KB)")
+    print(dict_label)
+    print(freq_label)
+    print(lem_label)
     print(f"assets/words/*.json    : {len(word_files)} files (bundled limit: {args.bundled_limit})")
     if api_words_dir:
         print(f"api_out/words/*.enc    : {len(api_files)} encrypted files")
+        print(manifest_summary)
     print(f"Total senses exported  : {total_senses_exported}")
     print(f"Words missing example  : {words_without_examples}")
     print("Curriculums:")

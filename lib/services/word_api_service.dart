@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/word.dart';
 import 'database_service.dart';
 import 'edge_tts_service.dart';
@@ -18,13 +18,185 @@ Map<String, dynamic> _decodeJsonMap(String content) {
 
 class WordApiService {
   static final Map<String, Map<String, dynamic>> _webMemoryCache = {};
+  static final Set<String> _refreshingWordIds = {};
   static final http.Client _client = http.Client();
+  static Uint8List? _remoteVersionsBytes;
+  static int _writesSinceTrim = 0;
 
-  static const String _githubApiBaseUrl =
-      'https://raw.githubusercontent.com/derfang/french-core-playground/api/words';
+  static const String _githubApiRootUrl =
+      'https://raw.githubusercontent.com/derfang/french-core-playground/api';
+  static const String _githubApiBaseUrl = '$_githubApiRootUrl/words';
+  static const int maxCachedWordFiles = 2500;
+  static const Duration _manifestCheckInterval = Duration(hours: 6);
+  static const String _prefManifestCheckedAt = 'api_manifest_checked_at';
+  static const String _prefBundleHash = 'api_bundle_hash';
 
   static void clearMemoryCache() {
     _webMemoryCache.clear();
+  }
+
+  @visibleForTesting
+  static void setRemoteVersionsForTesting(Uint8List? bytes) {
+    _remoteVersionsBytes = bytes;
+  }
+
+  /// Reads the 16-bit content revision for [wordId] from an `FCV1` binary payload.
+  /// Returns null if missing, corrupt, out of range, or slot equals 0.
+  static int? parseRemoteRevisionFromBytes(Uint8List? bytes, int wordId) {
+    if (bytes == null || bytes.length < 8 || wordId < 1) return null;
+    // 'FCV1'
+    if (bytes[0] != 70 || bytes[1] != 67 || bytes[2] != 86 || bytes[3] != 49) {
+      return null;
+    }
+    final data = ByteData.sublistView(bytes);
+    final maxId = data.getUint32(4, Endian.little);
+    if (wordId > maxId) return null;
+    final offset = 8 + (wordId - 1) * 2;
+    if (offset + 2 > bytes.length) return null;
+    final rev = data.getUint16(offset, Endian.little);
+    return rev == 0 ? null : rev;
+  }
+
+  static int? getRemoteRevision(int wordId) {
+    return parseRemoteRevisionFromBytes(_remoteVersionsBytes, wordId);
+  }
+
+  static Future<void> loadCachedVersions() async {
+    if (kIsWeb) return;
+    try {
+      final file = await _getLocalFile('versions.bin');
+      if (await file.exists()) {
+        final bytes = await file.readAsBytes();
+        if (bytes.length >= 8 &&
+            bytes[0] == 70 &&
+            bytes[1] == 67 &&
+            bytes[2] == 86 &&
+            bytes[3] == 49) {
+          _remoteVersionsBytes = bytes;
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Checks `api/manifest.json` (~150 B) at most once per 6 hours and downloads
+  /// `api/versions.bin` (~42 KB) only when `bundleHash` changes.
+  static Future<bool> syncCloudManifest({bool force = false}) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastMs = prefs.getInt(_prefManifestCheckedAt) ?? 0;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (!force &&
+          _remoteVersionsBytes != null &&
+          nowMs - lastMs < _manifestCheckInterval.inMilliseconds) {
+        return false;
+      }
+
+      final manifestUrl = Uri.parse('$_githubApiRootUrl/manifest.json');
+      final mResp =
+          await _client.get(manifestUrl).timeout(const Duration(seconds: 4));
+      await prefs.setInt(_prefManifestCheckedAt, nowMs);
+      if (mResp.statusCode != 200 || mResp.body.isEmpty) {
+        return false;
+      }
+
+      final manifest = json.decode(mResp.body);
+      if (manifest is! Map) return false;
+      final remoteHash = manifest['bundleHash']?.toString() ?? '';
+      final localHash = prefs.getString(_prefBundleHash) ?? '';
+      if (remoteHash.isNotEmpty &&
+          remoteHash == localHash &&
+          _remoteVersionsBytes != null) {
+        return false;
+      }
+
+      final verUrl = Uri.parse('$_githubApiRootUrl/versions.bin');
+      final vResp =
+          await _client.get(verUrl).timeout(const Duration(seconds: 8));
+      if (vResp.statusCode != 200 || vResp.bodyBytes.length < 8) {
+        return false;
+      }
+      final vBytes = vResp.bodyBytes;
+      if (vBytes[0] != 70 ||
+          vBytes[1] != 67 ||
+          vBytes[2] != 86 ||
+          vBytes[3] != 49) {
+        return false;
+      }
+      _remoteVersionsBytes = vBytes;
+      if (!kIsWeb) {
+        final vFile = await _getLocalFile('versions.bin');
+        await vFile.writeAsBytes(vBytes, flush: true);
+      }
+      if (remoteHash.isNotEmpty) {
+        await prefs.setString(_prefBundleHash, remoteHash);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Trims numeric cached `{id}.json` files in [cacheDir] down to [maxFiles]
+  /// by oldest modified timestamp, never evicting [protectedWordIds].
+  @visibleForTesting
+  static Future<int> trimWordCacheInDirectory(
+    Directory cacheDir, {
+    required Set<int> protectedWordIds,
+    int maxFiles = maxCachedWordFiles,
+  }) async {
+    if (!await cacheDir.exists()) return 0;
+    final numericEntries = <MapEntry<int, File>>[];
+    await for (final entity in cacheDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = entity.uri.pathSegments.isNotEmpty
+          ? entity.uri.pathSegments.last
+          : '';
+      if (!name.endsWith('.json')) continue;
+      final stem = name.substring(0, name.length - 5);
+      final id = int.tryParse(stem);
+      if (id == null) continue;
+      numericEntries.add(MapEntry(id, entity));
+    }
+    if (numericEntries.length <= maxFiles) return 0;
+
+    final candidates = <MapEntry<DateTime, File>>[];
+    for (final entry in numericEntries) {
+      if (protectedWordIds.contains(entry.key)) continue;
+      try {
+        final stat = await entry.value.stat();
+        candidates.add(MapEntry(stat.modified, entry.value));
+      } catch (_) {}
+    }
+    candidates.sort((a, b) => a.key.compareTo(b.key));
+
+    var remaining = numericEntries.length;
+    var deleted = 0;
+    for (final cand in candidates) {
+      if (remaining <= maxFiles) break;
+      try {
+        await cand.value.delete();
+        remaining--;
+        deleted++;
+      } catch (_) {}
+    }
+    return deleted;
+  }
+
+  static Future<void> _trimWordCacheLru() async {
+    if (kIsWeb) return;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final cacheDir = Directory('${dir.path}/french_core_cache');
+      final progress = ProgressService();
+      final protectedIds = <int>{
+        ...progress.learningWords.map((p) => p.wordId),
+        ...progress.queuedWordsToLearn,
+      };
+      await trimWordCacheInDirectory(
+        cacheDir,
+        protectedWordIds: protectedIds,
+      );
+    } catch (_) {}
   }
 
   static Future<File> _getLocalFile(String filename) async {
@@ -42,14 +214,40 @@ class WordApiService {
     return senses is List && senses.isNotEmpty;
   }
 
-  /// Loads word JSON in tiered order:
-  /// 1. Local disk cache (`french_core_cache/{id}.json`)
-  /// 2. Bundled local asset (`assets/words/{id}.json`)
-  /// 3. Remote GitHub `api` branch (`{id}.enc`) for scaled-up words beyond the bundle
+  static void _refreshWordInBackground(
+    String wordId,
+    File? localFile,
+    void Function(Map<String, dynamic>)? onBackgroundUpdate,
+  ) {
+    if (_refreshingWordIds.contains(wordId) ||
+        !EncryptionService.isInitialized) {
+      return;
+    }
+    _refreshingWordIds.add(wordId);
+    _fetchFromGithubApi(wordId).then((fresh) async {
+      if (_isValidWordData(fresh)) {
+        if (!kIsWeb && localFile != null) {
+          await localFile.writeAsString(json.encode(fresh));
+        }
+        if (kIsWeb) {
+          _webMemoryCache[wordId] = fresh!;
+        }
+        onBackgroundUpdate?.call(fresh!);
+      }
+    }).catchError((_) {}).whenComplete(() {
+      _refreshingWordIds.remove(wordId);
+    });
+  }
+
+  /// Loads word JSON in cloud-first tiered order:
+  /// 1. Local disk cache (`french_core_cache/{id}.json`) — returns in 0 ms,
+  ///    and silently refreshes in background if `versions.bin` reports a newer `Rev`.
+  /// 2. Remote GitHub `api` branch (`words/{id}.enc`, ~5–10 KB encrypted JSON).
   static Future<Map<String, dynamic>> fetchWordData(
     String wordId, {
     String? wordText,
     bool isPrefetch = false,
+    void Function(Map<String, dynamic>)? onBackgroundUpdate,
   }) async {
     Map<String, dynamic>? data;
     File? localFile;
@@ -68,6 +266,9 @@ class WordApiService {
             final decoded = await compute(_decodeJsonMap, contents);
             if (_isValidWordData(decoded)) {
               data = decoded;
+              localFile
+                  .setLastModified(DateTime.now())
+                  .catchError((_) => localFile!);
             } else {
               await localFile.delete();
             }
@@ -82,14 +283,25 @@ class WordApiService {
       }
     }
 
-    if (data == null) {
-      data = await _loadFromBundledAsset(wordId);
-      if (!_isValidWordData(data)) {
-        data = await _fetchFromGithubApi(wordId);
+    if (data != null) {
+      final intId = int.tryParse(wordId);
+      final remoteRev = intId != null ? getRemoteRevision(intId) : null;
+      final cachedRev = (data['Rev'] as num?)?.toInt();
+      if (remoteRev != null &&
+          cachedRev != remoteRev &&
+          EncryptionService.isInitialized) {
+        _refreshWordInBackground(wordId, localFile, onBackgroundUpdate);
       }
+    } else if (EncryptionService.isInitialized) {
+      data = await _fetchFromGithubApi(wordId);
       if (_isValidWordData(data)) {
         if (!kIsWeb && localFile != null) {
           await localFile.writeAsString(json.encode(data));
+          _writesSinceTrim++;
+          if (_writesSinceTrim >= 50) {
+            _writesSinceTrim = 0;
+            _trimWordCacheLru();
+          }
         }
         if (kIsWeb) {
           _webMemoryCache[wordId] = data!;
@@ -103,24 +315,13 @@ class WordApiService {
     return data ?? {};
   }
 
-  static Future<Map<String, dynamic>?> _loadFromBundledAsset(
-    String wordId,
-  ) async {
-    try {
-      final raw = await rootBundle.loadString('assets/words/$wordId.json');
-      return await compute(_decodeJsonMap, raw);
-    } catch (_) {
-      return null;
-    }
-  }
-
   static Future<Map<String, dynamic>?> _fetchFromGithubApi(
     String wordId,
   ) async {
     try {
       final url = Uri.parse('$_githubApiBaseUrl/$wordId.enc');
       final response =
-          await _client.get(url).timeout(const Duration(seconds: 5));
+          await _client.get(url).timeout(const Duration(seconds: 6));
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         final decryptedJson = EncryptionService.decryptFile(response.bodyBytes);
         final decoded = json.decode(decryptedJson);
@@ -197,12 +398,21 @@ class WordApiService {
 
   static Future<Map<String, dynamic>> testCloudApi() async {
     final stopwatch = Stopwatch()..start();
+    if (!EncryptionService.isInitialized) {
+      stopwatch.stop();
+      return {
+        'success': false,
+        'error': 'Signed out — sign in to unlock encrypted cloud words.',
+        'latencyMs': stopwatch.elapsedMilliseconds,
+      };
+    }
     try {
+      await syncCloudManifest(force: true);
       final url = Uri.parse(
         '$_githubApiBaseUrl/1.enc?t=${DateTime.now().millisecondsSinceEpoch}',
       );
       final response =
-          await _client.get(url).timeout(const Duration(seconds: 5));
+          await _client.get(url).timeout(const Duration(seconds: 6));
       stopwatch.stop();
       if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
         final decryptedJson = EncryptionService.decryptFile(response.bodyBytes);
@@ -213,23 +423,11 @@ class WordApiService {
             'source': 'GitHub Cloud API',
             'latencyMs': stopwatch.elapsedMilliseconds,
             'bytes': response.bodyBytes.length,
-            'word': decoded['Word']?.toString() ?? 'de',
+            'word': decoded['Word']?.toString() ?? 'être',
             'senses': (decoded['Senses'] as List?)?.length ?? 0,
+            'rev': decoded['Rev'],
           };
         }
-      }
-      // Fallback check: verify bundled offline core dataset is intact
-      final bundled = await _loadFromBundledAsset('1');
-      if (bundled != null && bundled.isNotEmpty) {
-        return {
-          'success': true,
-          'source': 'Bundled Offline Core (1,000 words)',
-          'latencyMs': stopwatch.elapsedMilliseconds,
-          'bytes': 0,
-          'word': bundled['Word']?.toString() ?? 'de',
-          'senses': (bundled['Senses'] as List?)?.length ?? 0,
-          'note': 'Remote api branch returned HTTP ${response.statusCode}; local bundle active.',
-        };
       }
       return {
         'success': false,
@@ -238,18 +436,6 @@ class WordApiService {
       };
     } catch (e) {
       stopwatch.stop();
-      final bundled = await _loadFromBundledAsset('1');
-      if (bundled != null && bundled.isNotEmpty) {
-        return {
-          'success': true,
-          'source': 'Bundled Offline Core (1,000 words)',
-          'latencyMs': stopwatch.elapsedMilliseconds,
-          'bytes': 0,
-          'word': bundled['Word']?.toString() ?? 'de',
-          'senses': (bundled['Senses'] as List?)?.length ?? 0,
-          'note': 'Remote check failed ($e); local bundle active.',
-        };
-      }
       return {
         'success': false,
         'error': e.toString(),

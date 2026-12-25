@@ -9,10 +9,24 @@ exported bundle/API payloads, while flagging missing optional media/examples int
 
 import argparse
 import base64
+import gzip
 import json
 import os
 import sqlite3
+import struct
 import sys
+
+
+def load_json_asset(base_no_ext: str):
+    gz_path = f"{base_no_ext}.json.gz"
+    plain_path = f"{base_no_ext}.json"
+    if os.path.exists(gz_path):
+        with gzip.open(gz_path, "rt", encoding="utf-8") as f:
+            return json.load(f), gz_path
+    if os.path.exists(plain_path):
+        with open(plain_path, "r", encoding="utf-8") as f:
+            return json.load(f), plain_path
+    return None, None
 
 DB_PATH = "data_cache/master_fr.db"
 ASSETS_DIR = "assets"
@@ -209,34 +223,37 @@ def main():
         if wid not in quote_wids:
             flagged["missing_quote"].append({"id": wid, "lemma": lemma})
 
-    # Verify exported Flutter index assets
-    dict_path = os.path.join(args.assets_dir, "word_dictionary.json")
-    freq_path = os.path.join(args.assets_dir, "data", "frequency_ranking.json")
-    lemma_path = os.path.join(args.assets_dir, "data", "lemma_map.json")
+    # Verify exported Flutter index assets (.json.gz preferred, .json fallback)
+    dict_entries, dict_found = load_json_asset(os.path.join(args.assets_dir, "word_dictionary"))
+    freq_ids, freq_found = load_json_asset(os.path.join(args.assets_dir, "data", "frequency_ranking"))
+    lemma_map, lemma_found = load_json_asset(os.path.join(args.assets_dir, "data", "lemma_map"))
 
-    for req in (dict_path, freq_path, lemma_path):
-        if not os.path.exists(req):
-            critical_errors.append(f"Missing exported asset: {req}")
+    for label, found in (
+        ("word_dictionary(.json.gz|.json)", dict_found),
+        ("data/frequency_ranking(.json.gz|.json)", freq_found),
+        ("data/lemma_map(.json.gz|.json)", lemma_found),
+    ):
+        if found is None:
+            critical_errors.append(f"Missing exported asset: {label}")
 
-    if os.path.exists(dict_path):
-        with open(dict_path, "r", encoding="utf-8") as f:
-            dict_entries = json.load(f)
+    if dict_entries is not None:
         if len(dict_entries) != len(words):
             critical_errors.append(
-                f"word_dictionary.json count ({len(dict_entries)}) != DB count ({len(words)})"
+                f"word_dictionary count ({len(dict_entries)}) != DB count ({len(words)})"
             )
         for entry in dict_entries:
             if not entry.get("i") or is_blank(entry.get("w")) or is_blank(entry.get("f")) or is_blank(entry.get("m")):
                 critical_errors.append(f"Invalid dict entry: {entry}")
                 break
 
-    if os.path.exists(freq_path):
-        with open(freq_path, "r", encoding="utf-8") as f:
-            freq_ids = json.load(f)
+    if freq_ids is not None:
         if len(freq_ids) != len(words):
             critical_errors.append(
-                f"frequency_ranking.json count ({len(freq_ids)}) != DB count ({len(words)})"
+                f"frequency_ranking count ({len(freq_ids)}) != DB count ({len(words)})"
             )
+
+    if lemma_map is not None and len(lemma_map) == 0:
+        critical_errors.append("lemma_map is empty")
 
     # Verify bundled assets/words/*.json (and optional api-dir *.enc)
     words_dir = os.path.join(args.assets_dir, "words")
@@ -258,6 +275,39 @@ def main():
     api_checked = 0
     if args.api_dir:
         api_words_dir = os.path.join(args.api_dir, "words")
+        manifest_path = os.path.join(args.api_dir, "manifest.json")
+        versions_path = os.path.join(args.api_dir, "versions.bin")
+        versions_bytes = None
+        versions_max_id = 0
+
+        if not os.path.exists(manifest_path):
+            critical_errors.append(f"Missing API manifest: {manifest_path}")
+        else:
+            try:
+                manifest = json.load(open(manifest_path, "r", encoding="utf-8"))
+                if manifest.get("wordCount") != len(words):
+                    critical_errors.append(
+                        f"manifest.json wordCount ({manifest.get('wordCount')}) != DB count ({len(words)})"
+                    )
+            except Exception as e:
+                critical_errors.append(f"Invalid manifest.json: {e}")
+
+        if not os.path.exists(versions_path):
+            critical_errors.append(f"Missing API versions index: {versions_path}")
+        else:
+            vbytes = open(versions_path, "rb").read()
+            if len(vbytes) < 8 or vbytes[:4] != b"FCV1":
+                critical_errors.append("versions.bin missing valid FCV1 header")
+            else:
+                versions_max_id = struct.unpack_from("<I", vbytes, 4)[0]
+                expected_len = 8 + versions_max_id * 2
+                if len(vbytes) != expected_len:
+                    critical_errors.append(
+                        f"versions.bin length ({len(vbytes)}) != expected ({expected_len})"
+                    )
+                else:
+                    versions_bytes = vbytes
+
         if not os.path.isdir(api_words_dir):
             critical_errors.append(f"Missing API words directory: {api_words_dir}")
         else:
@@ -267,7 +317,7 @@ def main():
                 critical_errors.append(
                     f"API .enc count ({api_checked}) < DB word count ({len(words)})"
                 )
-            # Sample check (first, middle, last + up to 50 evenly spaced) decryption & JSON integrity
+            # Sample check (first, middle, last + up to 50 evenly spaced) decryption, JSON & Rev integrity
             if enc_files:
                 step = max(1, len(enc_files) // 50)
                 sample = enc_files[::step]
@@ -280,8 +330,15 @@ def main():
                         if args.decrypt_key and args.decrypt_iv:
                             raw = decrypt_aes_cbc(raw, args.decrypt_key, args.decrypt_iv)
                         payload = json.loads(raw.decode("utf-8"))
-                        if not payload.get("WordId") or is_blank(payload.get("Word")) or not payload.get("Senses"):
+                        wid_p = payload.get("WordId")
+                        if not wid_p or is_blank(payload.get("Word")) or not payload.get("Senses"):
                             critical_errors.append(f"Invalid API payload content: {fname}")
+                        elif versions_bytes is not None and 1 <= int(wid_p) <= versions_max_id:
+                            slot_rev = struct.unpack_from("<H", versions_bytes, 8 + (int(wid_p) - 1) * 2)[0]
+                            if payload.get("Rev") != slot_rev:
+                                critical_errors.append(
+                                    f"Rev mismatch for {fname}: payload={payload.get('Rev')} versions.bin={slot_rev}"
+                                )
                     except Exception as e:
                         critical_errors.append(f"Failed decrypt/parse {fname}: {e}")
 

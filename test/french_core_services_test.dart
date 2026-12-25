@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:french_core_playground/l10n/app_strings.dart';
 import 'package:french_core_playground/models/word.dart';
@@ -10,6 +12,7 @@ import 'package:french_core_playground/services/media_cache_service.dart';
 import 'package:french_core_playground/services/progress_service.dart';
 import 'package:french_core_playground/services/review_question_service.dart';
 import 'package:french_core_playground/services/settings_service.dart';
+import 'package:french_core_playground/services/word_api_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -23,12 +26,44 @@ void main() {
       expect(DatabaseService.foldFrench('À côté'), 'a cote');
     });
 
-    test('WordData parses real exported French asset (158.json - maison)', () {
-      final file = File('assets/words/158.json');
-      expect(file.existsSync(), isTrue);
-
-      final decoded =
-          json.decode(file.readAsStringSync()) as Map<String, dynamic>;
+    test('WordData parses exported French payload fixture (158 - maison)', () {
+      final decoded = <String, dynamic>{
+        'WordId': 158,
+        'Word': 'maison',
+        'Badge': 'n.f.',
+        'Ipa': 'me.zɔ̃',
+        'Senses': [
+          {
+            'id': 's1',
+            'de': 'Bâtiment destiné à servir d\'habitation.',
+            'ty': 'nom (féminin)',
+            'ex': 'Nous rentrons à la maison.',
+            'use': 'courant',
+            'sy': 'demeure, logement',
+            'op': '',
+          },
+        ],
+        'Phrases': [
+          {'do': 'être comme chez soi à la maison', 'de': '', 'ex': '', 'ty': 'expression'},
+        ],
+        'Quotes': ['1|158|Victor Hugo|Écrivain|La maison est un refuge.'],
+        'ZannQuotes': [
+          {
+            'Name': 'Victor Hugo',
+            'Text': 'La maison est un refuge.',
+            'ImageSrc': 'https://upload.wikimedia.org/wikipedia/commons/hugo.jpg',
+          },
+        ],
+        'AudioSentences': [
+          {
+            'id': 100,
+            'text': 'La maison est grande.',
+            'audioUrl': 'https://audio.tatoeba.org/sentences/fra/100.mp3',
+            'speaker': '1',
+          },
+        ],
+        'ZannWordImage': 'https://pixabay.com/get/maison_1.jpg',
+      };
       final data = WordData.fromJson(158, decoded);
 
       expect(data.wordId, 158);
@@ -269,6 +304,110 @@ void main() {
       expect(data.senses.first.tips.length, 1);
       expect(data.senses.first.tips.first.title, 'Genre & Trap');
       expect(data.senses.first.tips.first.example, 'Tu sais parler français.');
+    });
+  });
+
+  group('Cloud-first index, version sync, LRU cache & hero gallery filtering', () {
+    test('Gzipped startup index files exist and decompress to full 21k dataset', () {
+      final dictFile = File('assets/word_dictionary.json.gz');
+      final rankFile = File('assets/data/frequency_ranking.json.gz');
+      final lemmaFile = File('assets/data/lemma_map.json.gz');
+      expect(dictFile.existsSync(), isTrue);
+      expect(rankFile.existsSync(), isTrue);
+      expect(lemmaFile.existsSync(), isTrue);
+      expect(Directory('assets/words').existsSync(), isFalse);
+
+      final dictJson = json.decode(
+        utf8.decode(GZipDecoder().decodeBytes(dictFile.readAsBytesSync())),
+      ) as List;
+      final rankJson = json.decode(
+        utf8.decode(GZipDecoder().decodeBytes(rankFile.readAsBytesSync())),
+      ) as List;
+      final lemmaJson = json.decode(
+        utf8.decode(GZipDecoder().decodeBytes(lemmaFile.readAsBytesSync())),
+      ) as Map;
+
+      expect(dictJson.length, 21034);
+      expect(rankJson.length, 21034);
+      expect(lemmaJson, isNotEmpty);
+    });
+
+    test('parseRemoteRevisionFromBytes decodes valid FCV1 payloads and rejects invalid headers', () {
+      final buf = ByteData(8 + 3 * 2);
+      buf.setUint8(0, 70); // F
+      buf.setUint8(1, 67); // C
+      buf.setUint8(2, 86); // V
+      buf.setUint8(3, 49); // 1
+      buf.setUint32(4, 3, Endian.little);
+      buf.setUint16(8, 0x1234, Endian.little); // wordId 1
+      buf.setUint16(10, 0, Endian.little); // wordId 2 absent
+      buf.setUint16(12, 0xABCD, Endian.little); // wordId 3
+      final bytes = buf.buffer.asUint8List();
+
+      expect(WordApiService.parseRemoteRevisionFromBytes(bytes, 1), 0x1234);
+      expect(WordApiService.parseRemoteRevisionFromBytes(bytes, 2), isNull);
+      expect(WordApiService.parseRemoteRevisionFromBytes(bytes, 3), 0xABCD);
+      expect(WordApiService.parseRemoteRevisionFromBytes(bytes, 0), isNull);
+      expect(WordApiService.parseRemoteRevisionFromBytes(bytes, 4), isNull);
+
+      final bad = Uint8List.fromList(bytes);
+      bad[0] = 88; // XCV1
+      expect(WordApiService.parseRemoteRevisionFromBytes(bad, 1), isNull);
+    });
+
+    test('trimWordCacheInDirectory evicts oldest unprotected JSON files and ignores versions.bin', () async {
+      final tempDir = await Directory.systemTemp.createTemp('fc_lru_test_');
+      try {
+        final f1 = File('${tempDir.path}/1.json')..writeAsStringSync('{}');
+        final f2 = File('${tempDir.path}/2.json')..writeAsStringSync('{}');
+        final f3 = File('${tempDir.path}/3.json')..writeAsStringSync('{}');
+        final f4 = File('${tempDir.path}/4.json')..writeAsStringSync('{}');
+        final vFile = File('${tempDir.path}/versions.bin')..writeAsBytesSync([70, 67, 86, 49]);
+
+        await f1.setLastModified(DateTime.utc(2026, 1, 1)); // oldest, protected!
+        await f2.setLastModified(DateTime.utc(2026, 1, 2)); // second oldest, evict
+        await f3.setLastModified(DateTime.utc(2026, 1, 3)); // evict
+        await f4.setLastModified(DateTime.utc(2026, 1, 4)); // newest, keep
+
+        final deleted = await WordApiService.trimWordCacheInDirectory(
+          tempDir,
+          protectedWordIds: {1},
+          maxFiles: 2,
+        );
+
+        expect(deleted, 2);
+        expect(f1.existsSync(), isTrue);
+        expect(f2.existsSync(), isFalse);
+        expect(f3.existsSync(), isFalse);
+        expect(f4.existsSync(), isTrue);
+        expect(vFile.existsSync(), isTrue);
+      } finally {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('WordData.allImageUrls hides concept cards when real photos exist and keeps them otherwise', () {
+      const cardOld =
+          'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/co/nc/concept_12.png';
+      const cardSharded =
+          'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a1/b2/a1b2_concept_12.png';
+      const photo1 = 'https://pixabay.com/get/photo1.jpg';
+      const photo2 = 'https://images.unsplash.com/photo2.jpg';
+
+      final mixed = WordData.fromJson(12, {
+        'Word': 'arbre',
+        'Senses': [{'id': 's1', 'de': 'Plante ligneuse', 'ex': '', 'ty': 'nom'}],
+        'ZannWordImage': cardOld,
+        'GalleryImages': [cardSharded, photo1, photo2],
+      });
+      expect(mixed.allImageUrls, [photo1, photo2]);
+
+      final cardOnly = WordData.fromJson(13, {
+        'Word': 'concept',
+        'Senses': [{'id': 's1', 'de': 'Idée abstraite', 'ex': '', 'ty': 'nom'}],
+        'GalleryImages': [cardSharded],
+      });
+      expect(cardOnly.allImageUrls, [cardSharded]);
     });
   });
 }

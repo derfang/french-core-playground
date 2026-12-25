@@ -72,12 +72,12 @@ jobs:
         run: |
           python scripts/mirror_media_hf.py --workers 4
 
-      - name: Export Bundled Assets & Encrypted API Payloads
+      - name: Export Cloud-First Encrypted API Payloads & Version Index
         env:
           API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
           API_ENC_IV: ${{ secrets.API_ENC_IV }}
         run: |
-          python scripts/export_bundle.py --bundled-limit 1000 --api-out-dir api_out
+          python scripts/export_bundle.py --bundled-limit 0 --api-out-dir api_out
 
       - name: Verify Dataset Integrity
         env:
@@ -86,37 +86,25 @@ jobs:
         run: |
           python scripts/verify_dataset.py --api-dir api_out
 
-      - name: Publish Encrypted Words to api Branch
+      - name: Publish Encrypted Words, Manifest & Versions to api Branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          rm -rf /tmp/api_publish /tmp/assets_words_backup
-          mkdir -p /tmp/api_publish /tmp/assets_words_backup
+          rm -rf /tmp/api_publish
+          mkdir -p /tmp/api_publish
           cp -r api_out/words /tmp/api_publish/words
-          cp -r assets/words/. /tmp/assets_words_backup/
+          cp api_out/manifest.json /tmp/api_publish/manifest.json
+          cp api_out/versions.bin /tmp/api_publish/versions.bin
           git checkout --orphan api-publish
           git rm -rf --quiet . || true
           mv /tmp/api_publish/words ./words
-          git add words
+          mv /tmp/api_publish/manifest.json ./manifest.json
+          mv /tmp/api_publish/versions.bin ./versions.bin
+          git add words manifest.json versions.bin
           git commit -m "api: update multi-sense encrypted French word payloads"
           git push --force origin HEAD:api
-          rm -rf words api_out
+          rm -rf words manifest.json versions.bin api_out
           git checkout -f main
-
-      - name: Update Bundled Top-1000 Sense Images on main (if changed)
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main
-          if [ -d /tmp/assets_words_backup ]; then
-            cp -r /tmp/assets_words_backup/. assets/words/
-            rm -rf /tmp/assets_words_backup
-          fi
-          git add assets/words/
-          if ! git diff --cached --quiet; then
-            git commit -m "data: update bundled word sense images [skip ci]"
-            git push origin main
-          fi
 
       - name: Update database-latest Release
         env:

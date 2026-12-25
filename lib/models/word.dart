@@ -302,7 +302,20 @@ class WordData {
     this.englishMeaning = '',
   });
 
+  /// Returns true if [url] points to a generated fallback concept card PNG.
+  static bool isConceptCardUrl(String url) {
+    try {
+      final parsed = Uri.parse(url.trim());
+      if (parsed.pathSegments.isEmpty) return false;
+      final seg = parsed.pathSegments.last.toLowerCase();
+      return seg.startsWith('concept_') || seg.contains('_concept_');
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Deduplicated ordered list of all image URLs available for this word.
+  /// Hides generated fallback concept cards whenever at least 1 real photo exists.
   List<String> get allImageUrls {
     final seen = <String>{};
     final out = <String>[];
@@ -323,7 +336,8 @@ class WordData {
         addIfValid(tip.imageUrl);
       }
     }
-    return out;
+    final realPhotos = out.where((u) => !isConceptCardUrl(u)).toList();
+    return realPhotos.isNotEmpty ? realPhotos : out;
   }
 
   factory WordData.fromJson(int wordId, Map<String, dynamic> json) {
