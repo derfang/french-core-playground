@@ -313,6 +313,44 @@ class ReviewQuestionService {
     );
   }
 
+  /// Selects the best review quiz image, preferring the quizzed sense's own
+  /// attached photo (or manual override) before falling back to the word cover.
+  static String? selectDisplayImage(
+    WordData wordData, {
+    String? preferredUrl,
+    int? targetSenseIndex,
+    Map<String, String> senseOverrides = const {},
+  }) {
+    final uniqueImages = wordData.allImageUrls;
+    if (uniqueImages.isEmpty) return null;
+
+    if (targetSenseIndex != null) {
+      final senseImages = wordData.imagesForSense(
+        targetSenseIndex,
+        senseOverrides: senseOverrides,
+      );
+      if (senseImages.isNotEmpty) {
+        return senseImages.first;
+      }
+    }
+
+    if (preferredUrl != null && uniqueImages.contains(preferredUrl)) {
+      return preferredUrl;
+    }
+
+    if (wordData.senses.isNotEmpty) {
+      final s0Images = wordData.imagesForSense(
+        0,
+        senseOverrides: senseOverrides,
+      );
+      if (s0Images.isNotEmpty) {
+        return s0Images.first;
+      }
+    }
+
+    return uniqueImages.first;
+  }
+
   Future<PreparedReviewQuestion?> _buildPreparedQuestion(
     int? index,
     int wordId, {
@@ -343,14 +381,39 @@ class ReviewQuestionService {
         wordData = buildFallbackWordData(word);
       }
 
+      String? exampleText;
+      int? targetSenseIndex;
+      AudioSentence? nativeSentence;
+      if (wordData.audioSentences.isNotEmpty) {
+        final list = wordData.audioSentences.toList()..shuffle();
+        nativeSentence = list.first;
+        exampleText = nativeSentence.text;
+      } else {
+        final indexedSensesWithEx = <MapEntry<int, String>>[];
+        for (int i = 0; i < wordData.senses.length; i++) {
+          final ex = wordData.senses[i].ex.trim();
+          if (ex.isNotEmpty) {
+            indexedSensesWithEx.add(MapEntry(i, ex));
+          }
+        }
+        if (indexedSensesWithEx.isNotEmpty) {
+          indexedSensesWithEx.shuffle();
+          targetSenseIndex = indexedSensesWithEx.first.key;
+          exampleText = indexedSensesWithEx.first.value;
+        }
+      }
+
       String? displayImageUrl;
-      final uniqueImages = wordData.allImageUrls;
-      if (uniqueImages.isNotEmpty) {
-        final preferredUrl = ProgressService().getPreferredImage(word.id);
-        displayImageUrl =
-            (preferredUrl != null && uniqueImages.contains(preferredUrl))
-                ? preferredUrl
-                : uniqueImages.first;
+      final preferredUrl = ProgressService().getPreferredImage(word.id);
+      final senseOverrides =
+          ProgressService().getSenseImageOverridesForWord(word.id);
+      displayImageUrl = selectDisplayImage(
+        wordData,
+        preferredUrl: preferredUrl,
+        targetSenseIndex: targetSenseIndex,
+        senseOverrides: senseOverrides,
+      );
+      if (displayImageUrl != null && displayImageUrl.isNotEmpty) {
         try {
           final cached = await MediaCacheService.ensureMediaCached(
             word.id,
@@ -374,21 +437,6 @@ class ReviewQuestionService {
           useGoogleTts: false,
         );
       } catch (_) {}
-
-      String? exampleText;
-      AudioSentence? nativeSentence;
-      if (wordData.audioSentences.isNotEmpty) {
-        final list = wordData.audioSentences.toList()..shuffle();
-        nativeSentence = list.first;
-        exampleText = nativeSentence.text;
-      } else {
-        final sensesWithEx =
-            wordData.senses.where((s) => s.ex.trim().isNotEmpty).toList();
-        if (sensesWithEx.isNotEmpty) {
-          sensesWithEx.shuffle();
-          exampleText = sensesWithEx.first.ex.trim();
-        }
-      }
 
       final hasMeaning = word.meaning.trim().isNotEmpty ||
           wordData.senses.any((s) => s.de.trim().isNotEmpty);

@@ -144,6 +144,9 @@ class SyncService {
           cloudPreferredImages: data['preferredImages'] is Map
               ? Map<String, dynamic>.from(data['preferredImages'] as Map)
               : null,
+          cloudPreferredSenseImages: data['preferredSenseImages'] is Map
+              ? Map<String, dynamic>.from(data['preferredSenseImages'] as Map)
+              : null,
         );
         addLog(
           'Merged cloud data: ${mergeResult.localUpdatedFromCloud} updated from cloud, '
@@ -198,6 +201,8 @@ class SyncService {
             pService.queuedWordsLastUpdated?.toIso8601String() ??
                 DateTime.now().toIso8601String(),
         'preferredImages': imageData,
+        'preferredSenseImages':
+            Map<String, String>.from(pService.preferredSenseImages),
         'lastUpdated': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
 
@@ -283,6 +288,29 @@ class SyncService {
       await fs.waitForPendingWrites().timeout(const Duration(seconds: 4));
     } catch (e) {
       addLog('Push preferred image for $wordId buffered locally: $e');
+    }
+  }
+
+  Future<void> pushPreferredSenseImage(
+    int wordId,
+    String senseId,
+    String? imageUrl,
+  ) async {
+    final fs = _firestoreOrNull;
+    final syncDoc = _syncDocOrNull;
+    if (fs == null || syncDoc == null) return;
+    try {
+      await syncDoc.set({
+        'preferredSenseImages': {
+          '$wordId:$senseId':
+              (imageUrl == null || imageUrl.trim().isEmpty)
+                  ? FieldValue.delete()
+                  : imageUrl.trim(),
+        },
+      }, SetOptions(merge: true));
+      await fs.waitForPendingWrites().timeout(const Duration(seconds: 4));
+    } catch (e) {
+      addLog('Push preferred sense image for $wordId:$senseId buffered locally: $e');
     }
   }
 }

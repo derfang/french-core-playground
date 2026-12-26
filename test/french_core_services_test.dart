@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:french_core_playground/l10n/app_strings.dart';
 import 'package:french_core_playground/models/word.dart';
@@ -408,6 +409,181 @@ void main() {
         'GalleryImages': [cardSharded],
       });
       expect(cardOnly.allImageUrls, [cardSharded]);
+    });
+  });
+
+  group('Per-sense images, manual pinning & review selection', () {
+    test('WordSense.imageUrls parses ImageUrls list, falls back to ImageSrc, and filters concept cards', () {
+      const card =
+          'https://huggingface.co/datasets/derfang/french-core-media/resolve/main/images/a1/b2/a1b2_concept_99.png';
+      final data = WordData.fromJson(99, {
+        'Word': 'avocat',
+        'Senses': [
+          {'id': 's0', 'de': 'Homme de loi', 'ex': 'Il consulte son avocat.', 'ty': 'nom'},
+          {'id': 's1', 'de': 'Fruit tropical', 'ex': 'Je mange un avocat.', 'ty': 'nom'},
+          {'id': 's2', 'de': 'Sens sans photo', 'ex': '', 'ty': 'nom'},
+        ],
+        'ZannSenses': [
+          {
+            'id': 's0',
+            'ImageSrc': 'https://example.com/lawyer1.jpg',
+            'ImageUrls': [
+              'https://example.com/lawyer1.jpg',
+              'https://example.com/lawyer2.jpg',
+              card,
+            ],
+          },
+          {
+            'id': 's1',
+            'ImageSrc': 'https://example.com/fruit1.jpg',
+          },
+        ],
+        'GalleryImages': [
+          'https://example.com/lawyer1.jpg',
+          'https://example.com/fruit1.jpg',
+          'https://example.com/lawyer2.jpg',
+          'https://example.com/general.jpg',
+        ],
+      });
+
+      expect(data.senses[0].imageUrls, [
+        'https://example.com/lawyer1.jpg',
+        'https://example.com/lawyer2.jpg',
+      ]);
+      expect(data.senses[0].imageUrl, 'https://example.com/lawyer1.jpg');
+      expect(data.senses[1].imageUrls, ['https://example.com/fruit1.jpg']);
+      expect(data.senses[2].imageUrls, isEmpty);
+
+      expect(data.senseIndexForImage('https://example.com/lawyer2.jpg'), 0);
+      expect(data.senseIndexForImage('https://example.com/fruit1.jpg'), 1);
+      expect(data.senseIndexForImage('https://example.com/general.jpg'), isNull);
+    });
+
+    test('imagesForSense & senseIndexForImage honor manual overrides and reassignment', () {
+      final data = WordData.fromJson(55, {
+        'Word': 'glace',
+        'Senses': [
+          {'id': 's0', 'de': 'Eau gelée', 'ex': '', 'ty': 'nom'},
+          {'id': 's1', 'de': 'Miroir', 'ex': '', 'ty': 'nom'},
+        ],
+        'ZannSenses': [
+          {'id': 's0', 'ImageSrc': 'https://example.com/ice.jpg', 'ImageUrls': ['https://example.com/ice.jpg']},
+          {'id': 's1', 'ImageSrc': 'https://example.com/mirror.jpg', 'ImageUrls': ['https://example.com/mirror.jpg']},
+        ],
+        'GalleryImages': [
+          'https://example.com/ice.jpg',
+          'https://example.com/mirror.jpg',
+          'https://example.com/extra.jpg',
+        ],
+      });
+
+      final overrides = {'55:s1': 'https://example.com/ice.jpg'};
+      expect(data.imagesForSense(0, senseOverrides: overrides), isEmpty);
+      expect(data.imagesForSense(1, senseOverrides: overrides), [
+        'https://example.com/ice.jpg',
+        'https://example.com/mirror.jpg',
+      ]);
+      expect(
+        data.senseIndexForImage('https://example.com/ice.jpg', senseOverrides: overrides),
+        1,
+      );
+    });
+
+    test('ProgressService stores, reassigns, and merges preferredSenseImages', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempDir = await Directory.systemTemp.createTemp('fc_sense_prefs_');
+      const channel = MethodChannel('plugins.flutter.io/path_provider');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getApplicationSupportDirectory' ||
+            call.method == 'getApplicationDocumentsDirectory') {
+          return tempDir.path;
+        }
+        return null;
+      });
+      try {
+        final ps = ProgressService();
+        ps.resetForTesting();
+
+        await ps.setPreferredSenseImage(10, 's0', 'https://example.com/a.jpg');
+        expect(ps.getPreferredSenseImage(10, 's0'), 'https://example.com/a.jpg');
+
+        // Reassigning the same URL to s1 clears s0 for the same word
+        await ps.setPreferredSenseImage(10, 's1', 'https://example.com/a.jpg');
+        expect(ps.getPreferredSenseImage(10, 's0'), isNull);
+        expect(ps.getPreferredSenseImage(10, 's1'), 'https://example.com/a.jpg');
+
+        // Cloud merge fills missing entries without overwriting local overrides
+        ps.mergeFromCloud(
+          cloudPreferredSenseImages: {
+            '10:s1': 'https://example.com/cloud_old.jpg',
+            '10:s2': 'https://example.com/b.jpg',
+          },
+        );
+        expect(ps.getPreferredSenseImage(10, 's1'), 'https://example.com/a.jpg');
+        expect(ps.getPreferredSenseImage(10, 's2'), 'https://example.com/b.jpg');
+        expect(ps.getSenseImageOverridesForWord(10), {
+          '10:s1': 'https://example.com/a.jpg',
+          '10:s2': 'https://example.com/b.jpg',
+        });
+
+        // Verify local JSON file persistence
+        final savedFile = File('${tempDir.path}/local_sense_images.json');
+        expect(savedFile.existsSync(), isTrue);
+        final decoded = json.decode(savedFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(decoded['10:s1'], 'https://example.com/a.jpg');
+      } finally {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('ReviewQuestionService.selectDisplayImage prefers target sense image and override over cover', () {
+      final data = WordData.fromJson(77, {
+        'Word': 'voler',
+        'Senses': [
+          {'id': 's0', 'de': 'Se déplacer dans les airs', 'ex': 'L\'oiseau vole.', 'ty': 'verbe'},
+          {'id': 's1', 'de': 'Dérober', 'ex': 'Il a volé un sac.', 'ty': 'verbe'},
+        ],
+        'ZannSenses': [
+          {'id': 's0', 'ImageSrc': 'https://example.com/fly.jpg'},
+          {'id': 's1', 'ImageSrc': 'https://example.com/steal.jpg'},
+        ],
+        'GalleryImages': [
+          'https://example.com/fly.jpg',
+          'https://example.com/steal.jpg',
+          'https://example.com/custom.jpg',
+        ],
+      });
+
+      // Target sense photo beats preferred cover
+      expect(
+        ReviewQuestionService.selectDisplayImage(
+          data,
+          preferredUrl: 'https://example.com/fly.jpg',
+          targetSenseIndex: 1,
+        ),
+        'https://example.com/steal.jpg',
+      );
+      // Manual sense override beats automatic sense photo
+      expect(
+        ReviewQuestionService.selectDisplayImage(
+          data,
+          preferredUrl: 'https://example.com/fly.jpg',
+          targetSenseIndex: 1,
+          senseOverrides: {'77:s1': 'https://example.com/custom.jpg'},
+        ),
+        'https://example.com/custom.jpg',
+      );
+      // No target sense -> preferred cover wins
+      expect(
+        ReviewQuestionService.selectDisplayImage(
+          data,
+          preferredUrl: 'https://example.com/custom.jpg',
+        ),
+        'https://example.com/custom.jpg',
+      );
     });
   });
 }

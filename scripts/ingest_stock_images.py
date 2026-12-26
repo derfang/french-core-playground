@@ -80,6 +80,7 @@ def fetch_pixabay_hits(
     api_key: str,
     per_page: int = 8,
     image_type: str = "photo",
+    lang: str = "fr",
 ) -> list[str]:
     try:
         r = requests.get(
@@ -87,7 +88,7 @@ def fetch_pixabay_hits(
             params={
                 "key": api_key,
                 "q": query,
-                "lang": "fr",
+                "lang": lang,
                 "image_type": image_type,
                 "safesearch": "true",
                 "per_page": per_page,
@@ -272,16 +273,32 @@ def main():
 
     existing_pairs = set()
     existing_urls_by_word = {}
+    existing_urls_by_sense = {}
     for wid, s_idx, url in cur.execute(
         "SELECT word_id, coalesce(sense_index, 0), original_url FROM word_images WHERE length(trim(coalesce(original_url, ''))) > 0"
     ):
-        existing_pairs.add((wid, int(s_idx)))
+        s_i = int(s_idx)
+        if s_i >= 0:
+            existing_pairs.add((wid, s_i))
+            existing_urls_by_sense.setdefault((wid, s_i), set()).add(url)
         existing_urls_by_word.setdefault(wid, set()).add(url)
 
+    gloss_done_pairs = {
+        (wid, int(s_idx))
+        for wid, s_idx in cur.execute(
+            "SELECT word_id, sense_index FROM word_image_attempts WHERE status = 'found_gloss'"
+        )
+    }
+    recent_empty_gloss_pairs = set()
     recent_empty_pairs = set()
     if not args.retry_empty:
         for wid, s_idx in cur.execute(
-            "SELECT word_id, sense_index FROM word_image_attempts WHERE tried_at >= ?",
+            "SELECT word_id, sense_index FROM word_image_attempts WHERE status = 'empty_gloss' AND tried_at >= ?",
+            (cutoff_ts,),
+        ):
+            recent_empty_gloss_pairs.add((wid, int(s_idx)))
+        for wid, s_idx in cur.execute(
+            "SELECT word_id, sense_index FROM word_image_attempts WHERE status != 'empty_gloss' AND tried_at >= ?",
             (cutoff_ts,),
         ):
             recent_empty_pairs.add((wid, int(s_idx)))
@@ -291,6 +308,7 @@ def main():
     ).fetchall()
 
     added = 0
+    gloss_upgraded_words = 0
     requests_made = 0
     unsplash_reqs = 0
     unsplash_blocked = False
@@ -310,12 +328,123 @@ def main():
             (wid, int(s_idx), status, now_ts),
         )
 
+    def fetch_en_gloss_urls(gloss_query: str, max_pick: int, used_urls: set[str]) -> list[tuple[str, str]]:
+        """Query Pixabay (lang='en'), then Unsplash, then Pexels for an English visual gloss."""
+        nonlocal requests_made, unsplash_reqs, unsplash_blocked, pexels_reqs, pexels_blocked
+        picked: list[tuple[str, str]] = []
+        picked_set = set()
+
+        def add_hits(urls: list[str], src_label: str):
+            for u in urls:
+                if len(picked) >= max_pick:
+                    return
+                if u and u not in used_urls and u not in picked_set:
+                    picked.append((u, src_label))
+                    picked_set.add(u)
+
+        if requests_made < args.max_requests:
+            key_en = pixabay_keys[requests_made % len(pixabay_keys)]
+            en_hits = fetch_pixabay_hits(gloss_query, key_en, per_page=6, image_type="photo", lang="en")
+            requests_made += 1
+            time.sleep(args.delay)
+            add_hits(en_hits, "pixabay_sense")
+            if not en_hits and not picked and requests_made < args.max_requests:
+                key_en2 = pixabay_keys[requests_made % len(pixabay_keys)]
+                en_hits_all = fetch_pixabay_hits(gloss_query, key_en2, per_page=6, image_type="all", lang="en")
+                requests_made += 1
+                time.sleep(args.delay)
+                add_hits(en_hits_all, "pixabay_sense")
+
+        if not picked and unsplash_key and not unsplash_blocked and unsplash_reqs < args.unsplash_max:
+            u_hits = fetch_unsplash_hits(gloss_query, unsplash_key, per_page=4)
+            unsplash_reqs += 1
+            if u_hits == ["__RATE_LIMIT__"]:
+                unsplash_blocked = True
+            else:
+                add_hits(u_hits, "unsplash_sense")
+
+        if not picked and pexels_key and not pexels_blocked and pexels_reqs < args.pexels_max:
+            p_hits = fetch_pexels_hits(gloss_query, pexels_key, per_page=4)
+            pexels_reqs += 1
+            if p_hits == ["__RATE_LIMIT__"]:
+                pexels_blocked = True
+            else:
+                add_hits(p_hits, "pexels_sense")
+
+        return picked
+
     if pixabay_keys:
         print(
             f"Pixabay Multi-Sense Enrichment active ({len(pixabay_keys)} key(s), "
             f"delay={args.delay}s, budget={args.max_requests} reqs, target={args.images_per_word} imgs/word)..."
         )
         words_processed = 0
+
+        # Priority A — Gemini Gloss-Upgrade Pass (highest rank first)
+        # Upgrades words with new Gemini per-sense glosses even if they already have 4 generic photos.
+        for wid, lem, pos_fr, rank in words:
+            if pos_fr not in ("nom", "verbe", "adjectif", "adverbe"):
+                continue
+            sg_map = sense_glosses_by_word.get(wid)
+            if not sg_map:
+                continue
+            if words_processed >= args.stock_limit or requests_made >= args.max_requests:
+                break
+
+            senses = cur.execute(
+                "SELECT sense_index, definition FROM word_senses WHERE word_id = ? ORDER BY sense_index ASC LIMIT ?",
+                (wid, args.max_senses),
+            ).fetchall()
+            if not senses:
+                continue
+
+            pending_gloss_senses = []
+            for s_idx, _ in senses:
+                s_i = int(s_idx)
+                gloss = sg_map.get(str(s_i), "").strip()
+                if (
+                    gloss
+                    and (wid, s_i) not in gloss_done_pairs
+                    and (wid, s_i) not in recent_empty_gloss_pairs
+                ):
+                    pending_gloss_senses.append((s_i, gloss))
+
+            if not pending_gloss_senses:
+                continue
+
+            words_processed += 1
+            gloss_upgraded_words += 1
+            used_urls = existing_urls_by_word.setdefault(wid, set())
+            for s_i, gloss in pending_gloss_senses:
+                if requests_made >= args.max_requests:
+                    break
+                picked = fetch_en_gloss_urls(gloss, max_pick=2, used_urls=used_urls)
+                if picked:
+                    for chosen_u, src_label in picked:
+                        cur.execute(
+                            "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, ?, ?, ?)",
+                            (wid, s_i, chosen_u, src_label),
+                        )
+                        used_urls.add(chosen_u)
+                        existing_urls_by_sense.setdefault((wid, s_i), set()).add(chosen_u)
+                        existing_pairs.add((wid, s_i))
+                        added += 1
+                    record_attempt(wid, s_i, "found_gloss")
+                    gloss_done_pairs.add((wid, s_i))
+                else:
+                    record_attempt(wid, s_i, "empty_gloss")
+                    recent_empty_gloss_pairs.add((wid, s_i))
+
+            if words_processed % 25 == 0:
+                conn.commit()
+                print(
+                    f"  [GlossUpgrade] Words={words_processed}/{args.stock_limit} | ImagesAdded={added} "
+                    f"| Reqs={requests_made}/{args.max_requests} | Upgraded={gloss_upgraded_words}"
+                )
+
+        conn.commit()
+
+        # Priority B — Standard Multi-Sense Fill & General Gallery Backfill (highest rank first)
         for wid, lem, pos_fr, rank in words:
             if pos_fr not in ("nom", "verbe", "adjectif", "adverbe"):
                 continue
@@ -353,118 +482,146 @@ def main():
             words_processed += 1
             fallback_pool = []
 
-            target_slots = missing_senses if missing_senses else [(0, senses[0][1])]
+            target_slots = missing_senses if missing_senses else [(-1, senses[0][1])]
             for s_idx, defn in target_slots:
                 if requests_made >= args.max_requests or len(used_urls) >= args.images_per_word:
                     break
-                key = pixabay_keys[requests_made % len(pixabay_keys)]
-                if s_idx == 0 or needs_gallery_backfill:
-                    hits = fetch_pixabay_hits(lem, key, per_page=8, image_type="photo")
+
+                # Gallery-only backfill queries lemma and stores extras with sense_index = -1
+                if s_idx == -1:
+                    key = pixabay_keys[requests_made % len(pixabay_keys)]
+                    hits = fetch_pixabay_hits(lem, key, per_page=8, image_type="photo", lang="fr")
                     requests_made += 1
                     time.sleep(args.delay)
                     if not hits and requests_made < args.max_requests:
                         key_vec = pixabay_keys[requests_made % len(pixabay_keys)]
-                        hits = fetch_pixabay_hits(lem, key_vec, per_page=6, image_type="all")
+                        hits = fetch_pixabay_hits(lem, key_vec, per_page=6, image_type="all", lang="fr")
                         requests_made += 1
                         time.sleep(args.delay)
                     for u in hits:
                         if u not in fallback_pool:
                             fallback_pool.append(u)
-                else:
-                    kw = extract_sense_keyword(lem, defn)
-                    query = f"{lem} {kw}" if kw else lem
-                    hits = fetch_pixabay_hits(query, key, per_page=4, image_type="photo")
-                    requests_made += 1
-                    time.sleep(args.delay)
-                    for u in hits:
-                        if u not in fallback_pool:
-                            fallback_pool.append(u)
-                    if not hits and not fallback_pool and requests_made < args.max_requests:
-                        key2 = pixabay_keys[requests_made % len(pixabay_keys)]
-                        extra_hits = fetch_pixabay_hits(lem, key2, per_page=8, image_type="all")
-                        for u in extra_hits:
+                    if not any(u not in used_urls for u in fallback_pool):
+                        record_attempt(wid, -1, "empty")
+                    continue
+
+                sense_gloss = (sense_glosses_by_word.get(wid) or {}).get(str(s_idx), "").strip()
+                word_en_gloss = en_gloss_by_word.get(wid, "").strip()
+                query_gloss = sense_gloss or (word_en_gloss if s_idx == 0 else "")
+
+                chosen = None
+                src_label = "pixabay"
+                matched_from_sense_gloss = False
+
+                # 1. If Gemini visual gloss exists, query with lang="en" FIRST
+                if query_gloss and requests_made < args.max_requests:
+                    picked_gloss = fetch_en_gloss_urls(query_gloss, max_pick=1, used_urls=used_urls)
+                    if picked_gloss:
+                        chosen, src_label = picked_gloss[0]
+                        if sense_gloss:
+                            matched_from_sense_gloss = True
+                        else:
+                            # Word-level en_gloss fallback for sense 0 uses non-_sense label
+                            src_label = src_label.removesuffix("_sense")
+
+                # 2. Fall back to French lemma / lemma+keyword search if no gloss match
+                if not chosen and requests_made < args.max_requests:
+                    key = pixabay_keys[requests_made % len(pixabay_keys)]
+                    if s_idx == 0:
+                        hits = fetch_pixabay_hits(lem, key, per_page=8, image_type="photo", lang="fr")
+                        requests_made += 1
+                        time.sleep(args.delay)
+                        if not hits and requests_made < args.max_requests:
+                            key_vec = pixabay_keys[requests_made % len(pixabay_keys)]
+                            hits = fetch_pixabay_hits(lem, key_vec, per_page=6, image_type="all", lang="fr")
+                            requests_made += 1
+                            time.sleep(args.delay)
+                        for u in hits:
                             if u not in fallback_pool:
                                 fallback_pool.append(u)
-                        requests_made += 1
-                        time.sleep(args.delay)
+                        chosen = next((u for u in hits if u not in used_urls), None)
+                    else:
+                        kw = extract_sense_keyword(lem, defn)
+                        if kw:
+                            query = f"{lem} {kw}"
+                            hits = fetch_pixabay_hits(query, key, per_page=4, image_type="photo", lang="fr")
+                            requests_made += 1
+                            time.sleep(args.delay)
+                            # Do NOT copy sense 0's fallback_pool onto sense_index >= 1!
+                            chosen = next((u for u in hits if u not in used_urls), None)
 
-                chosen = next((u for u in hits if u not in used_urls), None)
-                if not chosen:
-                    chosen = next((u for u in fallback_pool if u not in used_urls), None)
+                # 3. Wikimedia Commons fallback for concrete nouns on sense 0
                 if not chosen and s_idx == 0 and pos_fr == "nom":
                     commons_url = fetch_commons_photo(lem)
                     if commons_url and commons_url not in used_urls:
                         chosen = commons_url
+                        src_label = "commons_search"
 
-                # Optional sense-specific or word-level English gloss fallback via Pixabay/Unsplash/Pexels
-                en_gloss = (sense_glosses_by_word.get(wid) or {}).get(str(s_idx)) or en_gloss_by_word.get(wid, "")
-                if not chosen and en_gloss and requests_made < args.max_requests:
-                    key_en = pixabay_keys[requests_made % len(pixabay_keys)]
-                    en_hits = fetch_pixabay_hits(en_gloss, key_en, per_page=6, image_type="all")
-                    requests_made += 1
-                    time.sleep(args.delay)
-                    for u in en_hits:
-                        if u not in fallback_pool:
-                            fallback_pool.append(u)
-                    chosen = next((u for u in en_hits if u not in used_urls), None)
+                # 4. Unsplash / Pexels fallback when no gloss was tried above
+                if not chosen and not query_gloss:
+                    query_backup = lem if s_idx == 0 else ""
+                    if query_backup:
+                        if unsplash_key and not unsplash_blocked and unsplash_reqs < args.unsplash_max:
+                            u_hits = fetch_unsplash_hits(query_backup, unsplash_key, per_page=4)
+                            unsplash_reqs += 1
+                            if u_hits == ["__RATE_LIMIT__"]:
+                                unsplash_blocked = True
+                            else:
+                                for u in u_hits:
+                                    if u not in fallback_pool:
+                                        fallback_pool.append(u)
+                                chosen = next((u for u in u_hits if u not in used_urls), None)
+                                if chosen:
+                                    src_label = "unsplash"
 
-                query_backup = en_gloss or lem
-                if not chosen and unsplash_key and not unsplash_blocked and unsplash_reqs < args.unsplash_max:
-                    u_hits = fetch_unsplash_hits(query_backup, unsplash_key, per_page=4)
-                    unsplash_reqs += 1
-                    if u_hits == ["__RATE_LIMIT__"]:
-                        unsplash_blocked = True
-                    else:
-                        for u in u_hits:
-                            if u not in fallback_pool:
-                                fallback_pool.append(u)
-                        chosen = next((u for u in u_hits if u not in used_urls), None)
-
-                if not chosen and pexels_key and not pexels_blocked and pexels_reqs < args.pexels_max:
-                    p_hits = fetch_pexels_hits(query_backup, pexels_key, per_page=4)
-                    pexels_reqs += 1
-                    if p_hits == ["__RATE_LIMIT__"]:
-                        pexels_blocked = True
-                    else:
-                        for u in p_hits:
-                            if u not in fallback_pool:
-                                fallback_pool.append(u)
-                        chosen = next((u for u in p_hits if u not in used_urls), None)
+                        if not chosen and pexels_key and not pexels_blocked and pexels_reqs < args.pexels_max:
+                            p_hits = fetch_pexels_hits(query_backup, pexels_key, per_page=4)
+                            pexels_reqs += 1
+                            if p_hits == ["__RATE_LIMIT__"]:
+                                pexels_blocked = True
+                            else:
+                                for u in p_hits:
+                                    if u not in fallback_pool:
+                                        fallback_pool.append(u)
+                                chosen = next((u for u in p_hits if u not in used_urls), None)
+                                if chosen:
+                                    src_label = "pexels"
 
                 if chosen:
-                    if "wikimedia.org" in chosen:
+                    if src_label == "pixabay" and "wikimedia.org" in chosen:
                         src_label = "commons_search"
-                    elif "unsplash.com" in chosen:
-                        src_label = "unsplash"
-                    elif "pexels.com" in chosen:
-                        src_label = "pexels"
-                    else:
-                        src_label = "pixabay"
                     cur.execute(
                         "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, ?, ?, ?)",
                         (wid, int(s_idx), chosen, src_label),
                     )
                     used_urls.add(chosen)
+                    existing_urls_by_sense.setdefault((wid, int(s_idx)), set()).add(chosen)
                     existing_pairs.add((wid, int(s_idx)))
-                    record_attempt(wid, int(s_idx), "found")
+                    if matched_from_sense_gloss:
+                        record_attempt(wid, int(s_idx), "found_gloss")
+                        gloss_done_pairs.add((wid, int(s_idx)))
+                    else:
+                        record_attempt(wid, int(s_idx), "found")
                     added += 1
                 else:
-                    record_attempt(wid, -1 if needs_gallery_backfill else int(s_idx), "empty")
+                    record_attempt(wid, int(s_idx), "empty_gloss" if sense_gloss else "empty")
 
-            # Attach extra unused hits from fallback_pool directly into gallery up to images_per_word
-            # with ZERO extra Pixabay API requests!
+            # Attach extra unused hits from fallback_pool directly into general gallery
+            # with sense_index = -1 (NOT 0!) and ZERO extra Pixabay API requests.
             if fallback_pool and len(used_urls) < args.images_per_word:
+                backfill_added = 0
                 for extra_u in fallback_pool:
                     if len(used_urls) >= args.images_per_word:
                         break
                     if extra_u not in used_urls:
                         cur.execute(
-                            "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, 0, ?, 'pixabay')",
+                            "INSERT INTO word_images (word_id, sense_index, original_url, source) VALUES (?, -1, ?, 'pixabay')",
                             (wid, extra_u),
                         )
                         used_urls.add(extra_u)
                         added += 1
-                if needs_gallery_backfill:
+                        backfill_added += 1
+                if needs_gallery_backfill and backfill_added > 0:
                     record_attempt(wid, -1, "found")
 
             if words_processed % 25 == 0:

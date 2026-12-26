@@ -272,7 +272,8 @@ def main():
             for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
         ]
 
-        # Images (main + per-sense ZannSenses, preferring real stock photos and hiding concept cards when real photos exist)
+        # Images (main + multi-image per-sense ZannSenses, preferring gloss-matched *_sense photos,
+        # hiding concept cards when real photos exist, keeping sense_index < 0 as general gallery)
         cols_img = {r[1] for r in cur.execute("PRAGMA table_info(word_images)").fetchall()}
         if "sense_index" in cols_img and "source" in cols_img:
             im_rows_raw = cur.execute(
@@ -280,9 +281,14 @@ def main():
                 SELECT coalesce(sense_index, 0), original_url, coalesce(source, '')
                 FROM word_images
                 WHERE word_id = ?
-                ORDER BY CASE WHEN source = 'concept_card' THEN 1 ELSE 0 END ASC,
-                         sense_index ASC,
-                         id ASC
+                ORDER BY
+                  CASE
+                    WHEN source LIKE '%_sense' THEN 0
+                    WHEN source = 'concept_card' THEN 2
+                    ELSE 1
+                  END ASC,
+                  CASE WHEN coalesce(sense_index, 0) < 0 THEN 999 ELSE coalesce(sense_index, 0) END ASC,
+                  id ASC
                 """,
                 (wid,),
             ).fetchall()
@@ -291,7 +297,7 @@ def main():
                 for _, u, src in im_rows_raw
             )
             im_rows = [
-                (s_idx_img, u)
+                (int(s_idx_img), u)
                 for s_idx_img, u, src in im_rows_raw
                 if not has_real_photo or (src or "") != "concept_card"
             ]
@@ -301,7 +307,9 @@ def main():
                 SELECT coalesce(sense_index, 0), original_url
                 FROM word_images
                 WHERE word_id = ?
-                ORDER BY sense_index ASC, id ASC
+                ORDER BY
+                  CASE WHEN coalesce(sense_index, 0) < 0 THEN 999 ELSE coalesce(sense_index, 0) END ASC,
+                  id ASC
                 """,
                 (wid,),
             ).fetchall()
@@ -313,24 +321,62 @@ def main():
                     (wid,),
                 ).fetchall()
             ]
-        img_by_sense = {}
-        gallery_imgs = []
-        seen_imgs = set()
+        imgs_by_sense: dict[int, list[str]] = {}
+        general_imgs: list[str] = []
+        seen_general = set()
         for s_idx_img, img_u in im_rows:
             clean_u = (img_u or "").strip()
             if not clean_u:
                 continue
-            if clean_u not in seen_imgs:
-                seen_imgs.add(clean_u)
-                gallery_imgs.append(clean_u)
-            if s_idx_img not in img_by_sense:
-                img_by_sense[s_idx_img] = clean_u
-        main_img = img_by_sense.get(0) or (gallery_imgs[0] if gallery_imgs else "")
+            s_i = int(s_idx_img)
+            if s_i < 0:
+                if clean_u not in seen_general:
+                    seen_general.add(clean_u)
+                    general_imgs.append(clean_u)
+            else:
+                bucket = imgs_by_sense.setdefault(s_i, [])
+                if clean_u not in bucket and len(bucket) < 3:
+                    bucket.append(clean_u)
+
+        gallery_imgs: list[str] = []
+        seen_imgs = set()
+        # Pass 1: primary image for each sense 0..N-1 in order
+        for s_idx_s in range(len(senses_json)):
+            s_imgs = imgs_by_sense.get(s_idx_s) or []
+            if s_imgs and s_imgs[0] not in seen_imgs:
+                seen_imgs.add(s_imgs[0])
+                gallery_imgs.append(s_imgs[0])
+        # Pass 2: secondary images for each sense in order
+        for s_idx_s in range(len(senses_json)):
+            s_imgs = imgs_by_sense.get(s_idx_s) or []
+            for extra_u in s_imgs[1:]:
+                if extra_u not in seen_imgs:
+                    seen_imgs.add(extra_u)
+                    gallery_imgs.append(extra_u)
+        # Include any sense_index beyond senses_json count, then general gallery (sense_index < 0)
+        for s_i in sorted(imgs_by_sense.keys()):
+            if s_i >= len(senses_json):
+                for extra_u in imgs_by_sense[s_i]:
+                    if extra_u not in seen_imgs:
+                        seen_imgs.add(extra_u)
+                        gallery_imgs.append(extra_u)
+        for gen_u in general_imgs:
+            if gen_u not in seen_imgs:
+                seen_imgs.add(gen_u)
+                gallery_imgs.append(gen_u)
+
+        main_img = (imgs_by_sense.get(0) or [None])[0] or (gallery_imgs[0] if gallery_imgs else "")
         zann_senses = []
         for s_idx_s, s_obj in enumerate(senses_json):
-            s_img = img_by_sense.get(s_idx_s)
-            if s_img:
-                zann_senses.append({"id": s_obj["id"], "ImageSrc": s_img})
+            s_imgs = imgs_by_sense.get(s_idx_s) or []
+            if s_imgs:
+                zann_senses.append(
+                    {
+                        "id": s_obj["id"],
+                        "ImageSrc": s_imgs[0],
+                        "ImageUrls": s_imgs,
+                    }
+                )
 
         # Phrases / Derived expressions (prefer enriched bilingual phrases first!)
         enriched_phrases = [p for p in (enr.get("phrases") or []) if isinstance(p, dict) and p.get("do")]
@@ -370,7 +416,7 @@ def main():
             "Facts": enr.get("facts", []),
             "Misspellings": "|".join(homophones[:5]),
             "ZannWordImage": main_img,
-            "GalleryImages": gallery_imgs[:6],
+            "GalleryImages": gallery_imgs[:8],
         }
 
         canonical_str = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))

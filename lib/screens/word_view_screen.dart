@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -88,6 +87,209 @@ class _WordViewScreenState extends State<WordViewScreen>
   bool _isSentenceLoading = false;
   Map<String, int> _learningWords = {};
   String? _translatedWord;
+  List<GlobalKey> _senseCardKeys = [];
+  int? _highlightedSenseIndex;
+  final GlobalKey _definitionsSectionKey = GlobalKey();
+  final GlobalKey<_SlidingCardsViewState> _sensesSlideKey =
+      GlobalKey<_SlidingCardsViewState>();
+
+  void _ensureSenseCardKeys(int count) {
+    if (_senseCardKeys.length != count) {
+      _senseCardKeys = List.generate(count, (_) => GlobalKey());
+    }
+  }
+
+  void _jumpToSense(int senseIndex) {
+    final data = _wordData;
+    if (data == null || senseIndex < 0 || senseIndex >= data.senses.length) {
+      return;
+    }
+    setState(() => _highlightedSenseIndex = senseIndex);
+    Future.delayed(const Duration(milliseconds: 1800), () {
+      if (mounted && _highlightedSenseIndex == senseIndex) {
+        setState(() => _highlightedSenseIndex = null);
+      }
+    });
+
+    if (_cardLayout == WordCardLayout.slide) {
+      final secCtx = _definitionsSectionKey.currentContext;
+      if (secCtx != null) {
+        Scrollable.ensureVisible(
+          secCtx,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          alignment: 0.08,
+        );
+      }
+      _sensesSlideKey.currentState?.jumpToPage(senseIndex);
+    } else {
+      _ensureSenseCardKeys(data.senses.length);
+      final targetCtx = _senseCardKeys[senseIndex].currentContext;
+      if (targetCtx != null) {
+        Scrollable.ensureVisible(
+          targetCtx,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+          alignment: 0.12,
+        );
+      }
+    }
+  }
+
+  Future<void> _showAttachToMeaningSheet(String imageUrl, WordData data) async {
+    if (data.senses.isEmpty) return;
+    final senseOverrides =
+        ProgressService().getSenseImageOverridesForWord(widget.wordId);
+    final currentLinkedIdx = data.senseIndexForImage(
+      imageUrl,
+      senseOverrides: senseOverrides,
+    );
+    final cleanUrl = imageUrl.trim();
+    String? manualOverrideSenseId;
+    for (final s in data.senses) {
+      if (ProgressService().getPreferredSenseImage(widget.wordId, s.id)?.trim() ==
+          cleanUrl) {
+        manualOverrideSenseId = s.id;
+        break;
+      }
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF14182B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.link_rounded,
+                      color: Colors.cyanAccent,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        AppStrings.t(
+                          'Attach picture to meaning',
+                          'Associer l\'image à un sens',
+                        ),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    if (manualOverrideSenseId != null)
+                      TextButton(
+                        onPressed: () async {
+                          await ProgressService().setPreferredSenseImage(
+                            widget.wordId,
+                            manualOverrideSenseId!,
+                            null,
+                          );
+                          if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                          if (mounted) setState(() {});
+                        },
+                        child: Text(
+                          AppStrings.t('Reset', 'Réinitialiser'),
+                          style: const TextStyle(color: Colors.amberAccent),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: data.senses.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, idx) {
+                      final sense = data.senses[idx];
+                      final isLinked = currentLinkedIdx == idx;
+                      return Material(
+                        color: isLinked
+                            ? Colors.cyan.withOpacity(0.16)
+                            : Colors.white.withOpacity(0.04),
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () async {
+                            await ProgressService().setPreferredSenseImage(
+                              widget.wordId,
+                              sense.id,
+                              imageUrl,
+                            );
+                            if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                            if (mounted) setState(() {});
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.cyanAccent.withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '#${idx + 1}',
+                                    style: const TextStyle(
+                                      color: Colors.cyanAccent,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    sense.de,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                ),
+                                if (isLinked)
+                                  const Icon(
+                                    Icons.check_circle_rounded,
+                                    color: Colors.cyanAccent,
+                                    size: 20,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
   void _setCardLayout(WordCardLayout layout) {
     setState(() => _cardLayout = layout);
@@ -1077,13 +1279,16 @@ class _WordViewScreenState extends State<WordViewScreen>
     final String? preferredUrl = ProgressService().getPreferredImage(
       widget.wordId,
     );
+    final Map<String, String> senseOverrides =
+        ProgressService().getSenseImageOverridesForWord(widget.wordId);
     final List<String> orderedImages = List<String>.from(availableImages);
     if (preferredUrl != null && orderedImages.contains(preferredUrl)) {
       orderedImages.remove(preferredUrl);
       orderedImages.insert(0, preferredUrl);
     }
-    final String? heroCoverUrl =
-        orderedImages.isNotEmpty ? orderedImages.first : null;
+    if (data != null) {
+      _ensureSenseCardKeys(data.senses.length);
+    }
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -1248,11 +1453,17 @@ class _WordViewScreenState extends State<WordViewScreen>
                             if (orderedImages.isNotEmpty) ...[
                               _WordHeroGallery(
                                 wordId: widget.wordId,
+                                wordData: data,
+                                senses: data.senses,
+                                senseOverrides: senseOverrides,
                                 images: orderedImages,
                                 preferredUrl: preferredUrl,
                                 onPreferredChanged: () {
                                   if (mounted) setState(() {});
                                 },
+                                onJumpToSense: _jumpToSense,
+                                onAttachToMeaning: (url) =>
+                                    _showAttachToMeaningSheet(url, data),
                               ),
                               const SizedBox(height: 28),
                             ],
@@ -1347,6 +1558,7 @@ class _WordViewScreenState extends State<WordViewScreen>
                             ],
 
                             Row(
+                              key: _definitionsSectionKey,
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(
@@ -1411,11 +1623,16 @@ class _WordViewScreenState extends State<WordViewScreen>
                                             padding: const EdgeInsets.only(
                                               bottom: 16,
                                             ),
-                                            child: _buildSenseCard(
-                                              data.senses[i],
-                                              theme,
-                                              senseIndex: i,
-                                              heroCoverUrl: heroCoverUrl,
+                                            child: KeyedSubtree(
+                                              key: _senseCardKeys[i],
+                                              child: _buildSenseCard(
+                                                data.senses[i],
+                                                theme,
+                                                data: data,
+                                                senseIndex: i,
+                                                senseOverrides: senseOverrides,
+                                                preferredUrl: preferredUrl,
+                                              ),
                                             ),
                                           ),
                                       ],
@@ -1436,11 +1653,16 @@ class _WordViewScreenState extends State<WordViewScreen>
                                             padding: const EdgeInsets.only(
                                               bottom: 16,
                                             ),
-                                            child: _buildSenseCard(
-                                              data.senses[i],
-                                              theme,
-                                              senseIndex: i,
-                                              heroCoverUrl: heroCoverUrl,
+                                            child: KeyedSubtree(
+                                              key: _senseCardKeys[i],
+                                              child: _buildSenseCard(
+                                                data.senses[i],
+                                                theme,
+                                                data: data,
+                                                senseIndex: i,
+                                                senseOverrides: senseOverrides,
+                                                preferredUrl: preferredUrl,
+                                              ),
                                             ),
                                           ),
                                       ],
@@ -1450,24 +1672,32 @@ class _WordViewScreenState extends State<WordViewScreen>
                               )
                             else if (_cardLayout == WordCardLayout.slide)
                               SlidingCardsView(
+                                key: _sensesSlideKey,
                                 itemCount: data.senses.length,
                                 itemBuilder: (context, index) =>
                                     _buildSenseCard(
                                       data.senses[index],
                                       theme,
+                                      data: data,
                                       senseIndex: index,
-                                      heroCoverUrl: heroCoverUrl,
+                                      senseOverrides: senseOverrides,
+                                      preferredUrl: preferredUrl,
                                     ),
                               )
                             else
                               ...data.senses.asMap().entries.map(
                                 (entry) => Padding(
                                   padding: const EdgeInsets.only(bottom: 24.0),
-                                  child: _buildSenseCard(
-                                    entry.value,
-                                    theme,
-                                    senseIndex: entry.key,
-                                    heroCoverUrl: heroCoverUrl,
+                                  child: KeyedSubtree(
+                                    key: _senseCardKeys[entry.key],
+                                    child: _buildSenseCard(
+                                      entry.value,
+                                      theme,
+                                      data: data,
+                                      senseIndex: entry.key,
+                                      senseOverrides: senseOverrides,
+                                      preferredUrl: preferredUrl,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -2784,37 +3014,50 @@ class _WordViewScreenState extends State<WordViewScreen>
   Widget _buildSenseCard(
     WordSense sense,
     ThemeData theme, {
+    required WordData data,
     int senseIndex = -1,
-    String? heroCoverUrl,
+    Map<String, String> senseOverrides = const {},
+    String? preferredUrl,
   }) {
-    final bool hasSenseImage =
-        sense.imageUrl != null && sense.imageUrl!.trim().isNotEmpty;
-    final bool isDuplicateOfHero =
-        senseIndex == 0 &&
-        heroCoverUrl != null &&
-        sense.imageUrl?.trim() == heroCoverUrl.trim();
-    return Container(
+    final List<String> senseImages = senseIndex >= 0
+        ? data.imagesForSense(senseIndex, senseOverrides: senseOverrides)
+        : (sense.imageUrls.isNotEmpty
+            ? sense.imageUrls
+            : (sense.imageUrl != null && sense.imageUrl!.trim().isNotEmpty
+                ? [sense.imageUrl!.trim()]
+                : const []));
+    final bool isHighlighted =
+        senseIndex >= 0 && _highlightedSenseIndex == senseIndex;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 280),
       padding: EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.03),
+        color: isHighlighted
+            ? Colors.cyan.withOpacity(0.08)
+            : Colors.white.withOpacity(0.03),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.05)),
+        border: Border.all(
+          color: isHighlighted
+              ? Colors.cyanAccent.withOpacity(0.85)
+              : Colors.white.withOpacity(0.05),
+          width: isHighlighted ? 1.8 : 1.0,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (hasSenseImage && !isDuplicateOfHero)
+          if (senseImages.isNotEmpty)
             Container(
               margin: const EdgeInsets.only(bottom: 14),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              constraints: BoxConstraints(maxHeight: 300),
-              child: SelectableImage(
-                imageUrl: sense.imageUrl!,
+              child: _SenseImageGallery(
                 wordId: widget.wordId,
-                onPreferredSelected: () => setState(() {}),
+                images: senseImages,
+                preferredUrl: preferredUrl,
+                onPreferredChanged: () {
+                  if (mounted) setState(() {});
+                },
+                onAttachToMeaning: (url) =>
+                    _showAttachToMeaningSheet(url, data),
               ),
             ),
           Row(
@@ -2826,11 +3069,33 @@ class _WordViewScreenState extends State<WordViewScreen>
                   selfWord: widget.wordText?.toLowerCase() ?? '',
                   learningWords: _learningWords,
                   onWordTap: _onWordTap,
-                  leadingSpan: sense.ty.trim().isEmpty
-                      ? null
-                      : WidgetSpan(
-                          alignment: PlaceholderAlignment.middle,
-                          child: Container(
+                  leadingSpan: WidgetSpan(
+                    alignment: PlaceholderAlignment.middle,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (senseIndex >= 0)
+                          Container(
+                            margin: const EdgeInsets.only(right: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.cyanAccent.withOpacity(0.16),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '#${senseIndex + 1}',
+                              style: const TextStyle(
+                                color: Colors.cyanAccent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        if (sense.ty.trim().isNotEmpty)
+                          Container(
                             margin: const EdgeInsets.only(right: 8),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
@@ -2849,7 +3114,9 @@ class _WordViewScreenState extends State<WordViewScreen>
                               ),
                             ),
                           ),
-                        ),
+                      ],
+                    ),
+                  ),
                   normalStyle: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 16,
@@ -3480,17 +3747,112 @@ class _WordViewScreenState extends State<WordViewScreen>
   }
 }
 
+void _openImageLightbox(
+  BuildContext context,
+  int wordId,
+  List<String> images,
+  int initialIndex,
+) {
+  if (images.isEmpty) return;
+  final safeStart = initialIndex.clamp(0, images.length - 1);
+  showDialog(
+    context: context,
+    barrierColor: Colors.black.withOpacity(0.92),
+    builder: (dialogCtx) {
+      final lbController = PageController(initialPage: safeStart);
+      int activeIdx = safeStart;
+      return StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return Dialog.fullscreen(
+            backgroundColor: Colors.transparent,
+            child: Stack(
+              children: [
+                PageView.builder(
+                  controller: lbController,
+                  itemCount: images.length,
+                  onPageChanged: (idx) {
+                    setDialogState(() => activeIdx = idx);
+                  },
+                  itemBuilder: (_, idx) => InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 4,
+                    child: Center(
+                      child: CachedMediaImage(
+                        wordId: wordId,
+                        imageUrl: images[idx],
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 20,
+                  right: 20,
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: Colors.white,
+                      size: 28,
+                    ),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                    ),
+                    onPressed: () => Navigator.of(dialogCtx).pop(),
+                  ),
+                ),
+                if (images.length >= 2)
+                  Positioned(
+                    top: 26,
+                    left: 20,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '${activeIdx + 1} / ${images.length}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
 class _WordHeroGallery extends StatefulWidget {
   final int wordId;
+  final WordData wordData;
+  final List<WordSense> senses;
+  final Map<String, String> senseOverrides;
   final List<String> images;
   final String? preferredUrl;
   final VoidCallback onPreferredChanged;
+  final void Function(int senseIndex) onJumpToSense;
+  final void Function(String imageUrl) onAttachToMeaning;
 
   const _WordHeroGallery({
     required this.wordId,
+    required this.wordData,
+    required this.senses,
+    required this.senseOverrides,
     required this.images,
     required this.preferredUrl,
     required this.onPreferredChanged,
+    required this.onJumpToSense,
+    required this.onAttachToMeaning,
   });
 
   @override
@@ -3547,86 +3909,6 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
     super.dispose();
   }
 
-  void _openLightbox(int initialIndex, List<String> images) {
-    if (images.isEmpty) return;
-    final safeStart = initialIndex.clamp(0, images.length - 1);
-    showDialog(
-      context: context,
-      barrierColor: Colors.black.withOpacity(0.92),
-      builder: (dialogCtx) {
-        final lbController = PageController(initialPage: safeStart);
-        int activeIdx = safeStart;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return Dialog.fullscreen(
-              backgroundColor: Colors.transparent,
-              child: Stack(
-                children: [
-                  PageView.builder(
-                    controller: lbController,
-                    itemCount: images.length,
-                    onPageChanged: (idx) {
-                      setDialogState(() => activeIdx = idx);
-                    },
-                    itemBuilder: (_, idx) => InteractiveViewer(
-                      minScale: 1,
-                      maxScale: 4,
-                      child: Center(
-                        child: CachedMediaImage(
-                          wordId: widget.wordId,
-                          imageUrl: images[idx],
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: 20,
-                    right: 20,
-                    child: IconButton(
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white,
-                        size: 28,
-                      ),
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.black54,
-                      ),
-                      onPressed: () => Navigator.of(dialogCtx).pop(),
-                    ),
-                  ),
-                  if (images.length >= 2)
-                    Positioned(
-                      top: 26,
-                      left: 20,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '${activeIdx + 1} / ${images.length}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final images = _visibleImages;
@@ -3635,6 +3917,10 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
     final hasMultiple = images.length >= 2;
     final currentUrl = images[safeIndex];
     final isPreferred = widget.preferredUrl == currentUrl;
+    final int? linkedSenseIdx = widget.wordData.senseIndexForImage(
+      currentUrl,
+      senseOverrides: widget.senseOverrides,
+    );
     final double heroHeight =
         MediaQuery.of(context).size.width >= 600 ? 440 : 350;
 
@@ -3659,7 +3945,12 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                   itemBuilder: (_, idx) {
                     final url = images[idx];
                     return GestureDetector(
-                      onTap: () => _openLightbox(idx, images),
+                      onTap: () => _openImageLightbox(
+                        context,
+                        widget.wordId,
+                        images,
+                        idx,
+                      ),
                       child: CachedMediaImage(
                         wordId: widget.wordId,
                         imageUrl: url,
@@ -3679,39 +3970,72 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                     );
                   },
                 ),
-                // Top-left Preferred Cover star button
+                // Top-left Preferred Cover star & Attach-to-Meaning buttons
                 Positioned(
                   top: 10,
                   left: 10,
-                  child: Tooltip(
-                    message: AppStrings.t(
-                      'Set as cover image',
-                      'Définir comme image principale',
-                    ),
-                    child: Material(
-                      color: Colors.black.withOpacity(0.55),
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () async {
-                          await ProgressService().setPreferredImage(
-                            widget.wordId,
-                            currentUrl,
-                          );
-                          widget.onPreferredChanged();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(
-                            isPreferred
-                                ? Icons.star_rounded
-                                : Icons.star_border_rounded,
-                            color: isPreferred ? Colors.amber : Colors.white,
-                            size: 20,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Tooltip(
+                        message: AppStrings.t(
+                          'Set as cover image',
+                          'Définir comme image principale',
+                        ),
+                        child: Material(
+                          color: Colors.black.withOpacity(0.55),
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () async {
+                              await ProgressService().setPreferredImage(
+                                widget.wordId,
+                                currentUrl,
+                              );
+                              widget.onPreferredChanged();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Icon(
+                                isPreferred
+                                    ? Icons.star_rounded
+                                    : Icons.star_border_rounded,
+                                color: isPreferred ? Colors.amber : Colors.white,
+                                size: 20,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                      if (widget.senses.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Tooltip(
+                          message: AppStrings.t(
+                            'Attach to meaning',
+                            'Associer à un sens',
+                          ),
+                          child: Material(
+                            color: Colors.black.withOpacity(0.55),
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: () =>
+                                  widget.onAttachToMeaning(currentUrl),
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Icon(
+                                  Icons.link_rounded,
+                                  color: linkedSenseIdx != null
+                                      ? Colors.cyanAccent
+                                      : Colors.white,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 // Top-right 1 / N pill counter
@@ -3735,6 +4059,72 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                             color: Colors.white,
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Bottom linked meaning caption pill (taps jump directly to definition)
+                if (linkedSenseIdx != null &&
+                    linkedSenseIdx < widget.senses.length)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: Material(
+                        color: Colors.black.withOpacity(0.68),
+                        borderRadius: BorderRadius.circular(999),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () => widget.onJumpToSense(linkedSenseIdx),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.cyanAccent.withOpacity(0.22),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '#${linkedSenseIdx + 1}',
+                                    style: const TextStyle(
+                                      color: Colors.cyanAccent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    widget.senses[linkedSenseIdx].de,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                const Icon(
+                                  Icons.arrow_downward_rounded,
+                                  color: Colors.cyanAccent,
+                                  size: 14,
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -3803,6 +4193,10 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                 final thumbUrl = images[idx];
                 final isSelected = idx == safeIndex;
                 final isThumbPreferred = widget.preferredUrl == thumbUrl;
+                final int? thumbSenseIdx = widget.wordData.senseIndexForImage(
+                  thumbUrl,
+                  senseOverrides: widget.senseOverrides,
+                );
                 return GestureDetector(
                   onTap: () {
                     _pageController.animateToPage(
@@ -3851,6 +4245,29 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
                                 ),
                               ),
                             ),
+                          if (thumbSenseIdx != null)
+                            Positioned(
+                              bottom: 2,
+                              left: 2,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacity(0.72),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '#${thumbSenseIdx + 1}',
+                                  style: const TextStyle(
+                                    color: Colors.cyanAccent,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -3861,6 +4278,262 @@ class _WordHeroGalleryState extends State<_WordHeroGallery> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _SenseImageGallery extends StatefulWidget {
+  final int wordId;
+  final List<String> images;
+  final String? preferredUrl;
+  final VoidCallback onPreferredChanged;
+  final void Function(String imageUrl) onAttachToMeaning;
+
+  const _SenseImageGallery({
+    required this.wordId,
+    required this.images,
+    required this.preferredUrl,
+    required this.onPreferredChanged,
+    required this.onAttachToMeaning,
+  });
+
+  @override
+  State<_SenseImageGallery> createState() => _SenseImageGalleryState();
+}
+
+class _SenseImageGalleryState extends State<_SenseImageGallery> {
+  late PageController _pageController;
+  final Set<String> _failedUrls = {};
+  int _currentIndex = 0;
+
+  List<String> get _visibleImages =>
+      widget.images.where((u) => !_failedUrls.contains(u)).toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SenseImageGallery oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.wordId != widget.wordId) {
+      _failedUrls.clear();
+    }
+    final vis = _visibleImages;
+    if (_currentIndex >= vis.length) {
+      _currentIndex = 0;
+      if (_pageController.hasClients && vis.isNotEmpty) {
+        _pageController.jumpToPage(0);
+      }
+    }
+  }
+
+  void _markFailed(String url) {
+    if (!mounted) return;
+    if (_failedUrls.add(url)) {
+      setState(() {
+        final remaining = _visibleImages.length;
+        if (remaining > 0 && _currentIndex >= remaining) {
+          _currentIndex = remaining - 1;
+          if (_pageController.hasClients) {
+            _pageController.jumpToPage(_currentIndex);
+          }
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final images = _visibleImages;
+    if (images.isEmpty) return const SizedBox.shrink();
+    final safeIndex = _currentIndex.clamp(0, images.length - 1);
+    final hasMultiple = images.length >= 2;
+    final currentUrl = images[safeIndex];
+    final isPreferred = widget.preferredUrl == currentUrl;
+    final double height = MediaQuery.of(context).size.width >= 600 ? 210 : 185;
+
+    return SizedBox(
+      height: height,
+      width: double.infinity,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Container(color: Colors.black.withOpacity(0.18)),
+            PageView.builder(
+              controller: _pageController,
+              itemCount: images.length,
+              onPageChanged: (idx) => setState(() => _currentIndex = idx),
+              itemBuilder: (_, idx) {
+                final url = images[idx];
+                return GestureDetector(
+                  onTap: () =>
+                      _openImageLightbox(context, widget.wordId, images, idx),
+                  child: CachedMediaImage(
+                    wordId: widget.wordId,
+                    imageUrl: url,
+                    width: double.infinity,
+                    fit: BoxFit.contain,
+                    onLoadFailed: () => _markFailed(url),
+                    errorBuilder: (context, error, stackTrace) =>
+                        const SizedBox.shrink(),
+                  ),
+                );
+              },
+            ),
+            // Top-left Preferred Cover button
+            Positioned(
+              top: 8,
+              left: 8,
+              child: Tooltip(
+                message: AppStrings.t(
+                  'Set as cover image',
+                  'Définir comme image principale',
+                ),
+                child: Material(
+                  color: Colors.black.withOpacity(0.55),
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () async {
+                      await ProgressService().setPreferredImage(
+                        widget.wordId,
+                        currentUrl,
+                      );
+                      widget.onPreferredChanged();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        isPreferred
+                            ? Icons.star_rounded
+                            : Icons.star_border_rounded,
+                        color: isPreferred ? Colors.amber : Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Top-right Attach to meaning + optional 1/N pill
+            Positioned(
+              top: 8,
+              right: 8,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasMultiple) ...[
+                    IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.6),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${safeIndex + 1}/${images.length}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Tooltip(
+                    message: AppStrings.t(
+                      'Attach to meaning',
+                      'Associer à un sens',
+                    ),
+                    child: Material(
+                      color: Colors.black.withOpacity(0.55),
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () => widget.onAttachToMeaning(currentUrl),
+                        child: const Padding(
+                          padding: EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.link_rounded,
+                            color: Colors.cyanAccent,
+                            size: 16,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (hasMultiple && safeIndex > 0)
+              Positioned(
+                left: 6,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.chevron_left_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black.withOpacity(0.45),
+                    ),
+                    onPressed: () {
+                      _pageController.previousPage(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                      );
+                    },
+                  ),
+                ),
+              ),
+            if (hasMultiple && safeIndex < images.length - 1)
+              Positioned(
+                right: 6,
+                top: 0,
+                bottom: 0,
+                child: Center(
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.chevron_right_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black.withOpacity(0.45),
+                    ),
+                    onPressed: () {
+                      _pageController.nextPage(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -3885,9 +4558,20 @@ class SelectableImage extends StatefulWidget {
 
 class _SelectableImageState extends State<SelectableImage> {
   bool _showOverlay = false;
+  bool _loadFailed = false;
+
+  @override
+  void didUpdateWidget(covariant SelectableImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _loadFailed = false;
+      _showOverlay = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (_loadFailed) return const SizedBox.shrink();
     return GestureDetector(
       onTap: () {
         setState(() {
@@ -3902,11 +4586,13 @@ class _SelectableImageState extends State<SelectableImage> {
             imageUrl: widget.imageUrl,
             width: double.infinity,
             fit: widget.fit,
-            errorBuilder: (context, error, stackTrace) => Container(
-              width: double.infinity,
-              color: Colors.grey.withOpacity(0.1),
-              child: Icon(Icons.broken_image, color: Colors.grey),
-            ),
+            onLoadFailed: () {
+              if (mounted && !_loadFailed) {
+                setState(() => _loadFailed = true);
+              }
+            },
+            errorBuilder: (context, error, stackTrace) =>
+                const SizedBox.shrink(),
           ),
           if (_showOverlay)
             Positioned.fill(
@@ -4100,6 +4786,19 @@ class _SlidingCardsViewState extends State<SlidingCardsView> {
       _pageController.dispose();
       _pageController = PageController(
         viewportFraction: widget.itemCount <= 1 ? 1.0 : widget.viewportFraction,
+      );
+    }
+  }
+
+  void jumpToPage(int index) {
+    if (widget.itemCount <= 1) return;
+    final clamped = index.clamp(0, widget.itemCount - 1);
+    setState(() => _currentPage = clamped);
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        clamped,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
       );
     }
   }

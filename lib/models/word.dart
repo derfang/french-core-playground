@@ -30,6 +30,7 @@ class WordSense {
   final String op;
   final List<WordTip> tips;
   String? imageUrl;
+  List<String> imageUrls;
 
   WordSense({
     required this.id,
@@ -40,7 +41,12 @@ class WordSense {
     this.op = '',
     this.tips = const [],
     this.imageUrl,
-  });
+    List<String>? imageUrls,
+  }) : imageUrls = imageUrls != null
+            ? List<String>.from(imageUrls)
+            : (imageUrl != null && imageUrl.trim().isNotEmpty
+                ? [imageUrl.trim()]
+                : []);
 
   factory WordSense.fromJson(Map<String, dynamic> json) {
     List<WordTip> parsedTips = [];
@@ -314,6 +320,85 @@ class WordData {
     }
   }
 
+  static String senseOverrideKey(int wordId, String senseId) =>
+      '$wordId:$senseId';
+
+  /// Returns deduplicated image URLs attached to [senseIndex], honoring
+  /// manual user [senseOverrides] (keyed by `"$wordId:$senseId"`).
+  /// URLs explicitly reassigned to a different sense of this word are excluded
+  /// from their old automatic sense.
+  List<String> imagesForSense(
+    int senseIndex, {
+    Map<String, String> senseOverrides = const {},
+  }) {
+    if (senseIndex < 0 || senseIndex >= senses.length) return const [];
+    final sense = senses[senseIndex];
+    final selfKey = senseOverrideKey(wordId, sense.id);
+    final prefix = '$wordId:';
+
+    final assignedToOther = <String>{};
+    senseOverrides.forEach((key, value) {
+      if (key.startsWith(prefix) && key != selfKey) {
+        final clean = value.trim();
+        if (clean.isNotEmpty) assignedToOther.add(clean);
+      }
+    });
+
+    final hasRealPhoto = allImageUrls.any((u) => !isConceptCardUrl(u));
+    final seen = <String>{};
+    final out = <String>[];
+
+    void addCandidate(String? raw) {
+      final clean = raw?.trim();
+      if (clean == null || clean.isEmpty) return;
+      if (hasRealPhoto && isConceptCardUrl(clean)) return;
+      if (seen.add(clean)) out.add(clean);
+    }
+
+    final overrideUrl = senseOverrides[selfKey];
+    if (overrideUrl != null && overrideUrl.trim().isNotEmpty) {
+      addCandidate(overrideUrl);
+    }
+
+    for (final u in sense.imageUrls) {
+      final clean = u.trim();
+      if (clean.isNotEmpty && !assignedToOther.contains(clean)) {
+        addCandidate(clean);
+      }
+    }
+    if (sense.imageUrl != null &&
+        !assignedToOther.contains(sense.imageUrl!.trim())) {
+      addCandidate(sense.imageUrl);
+    }
+
+    return out;
+  }
+
+  /// Returns the 0-based sense index linked to [url] (manual override first,
+  /// then automatic per-sense attachment), or `null` if it is a general photo.
+  int? senseIndexForImage(
+    String url, {
+    Map<String, String> senseOverrides = const {},
+  }) {
+    final clean = url.trim();
+    if (clean.isEmpty) return null;
+
+    for (int i = 0; i < senses.length; i++) {
+      final key = senseOverrideKey(wordId, senses[i].id);
+      if (senseOverrides[key]?.trim() == clean) {
+        return i;
+      }
+    }
+
+    for (int i = 0; i < senses.length; i++) {
+      if (imagesForSense(i, senseOverrides: senseOverrides).contains(clean)) {
+        return i;
+      }
+    }
+
+    return null;
+  }
+
   /// Deduplicated ordered list of all image URLs available for this word.
   /// Hides generated fallback concept cards whenever at least 1 real photo exists.
   List<String> get allImageUrls {
@@ -331,6 +416,9 @@ class WordData {
       addIfValid(g);
     }
     for (final sense in senses) {
+      for (final u in sense.imageUrls) {
+        addIfValid(u);
+      }
       addIfValid(sense.imageUrl);
       for (final tip in sense.tips) {
         addIfValid(tip.imageUrl);
@@ -464,9 +552,25 @@ class WordData {
             zannSenses.where((s) => s['id']?.toString() == sense.id).toList();
         if (zSenseList.isNotEmpty) {
           final zSense = zSenseList.first;
-          final src = zSense['ImageSrc']?.toString();
-          if (src != null && src.trim().isNotEmpty) {
-            sense.imageUrl = src;
+          final parsedUrls = <String>[];
+          final seenUrls = <String>{};
+          void addSenseUrl(dynamic raw) {
+            final clean = raw?.toString().trim() ?? '';
+            if (clean.isNotEmpty && seenUrls.add(clean)) {
+              parsedUrls.add(clean);
+            }
+          }
+
+          if (zSense['ImageUrls'] is List) {
+            for (final item in (zSense['ImageUrls'] as List)) {
+              addSenseUrl(item);
+            }
+          }
+          addSenseUrl(zSense['ImageSrc']);
+
+          if (parsedUrls.isNotEmpty) {
+            sense.imageUrls = parsedUrls;
+            sense.imageUrl = parsedUrls.first;
           }
 
           final zTips = zSense['Tips'];
@@ -488,6 +592,24 @@ class WordData {
     final gallery = parseStringList('GalleryImages');
     if (mainImageUrl == null && gallery.isNotEmpty) {
       mainImageUrl = gallery.first;
+    }
+
+    // Filter out generated fallback concept cards from individual senses when
+    // the word has at least 1 real photo anywhere in its media payload.
+    final hasAnyRealPhoto =
+        (mainImageUrl != null && !isConceptCardUrl(mainImageUrl)) ||
+        gallery.any((u) => !isConceptCardUrl(u)) ||
+        senseList.any((s) => s.imageUrls.any((u) => !isConceptCardUrl(u))) ||
+        senseList.any((s) => s.tips.any(
+            (t) => t.imageUrl != null && !isConceptCardUrl(t.imageUrl!)));
+
+    if (hasAnyRealPhoto) {
+      for (final sense in senseList) {
+        final realSenseImgs =
+            sense.imageUrls.where((u) => !isConceptCardUrl(u)).toList();
+        sense.imageUrls = realSenseImgs;
+        sense.imageUrl = realSenseImgs.isNotEmpty ? realSenseImgs.first : null;
+      }
     }
 
     return WordData(

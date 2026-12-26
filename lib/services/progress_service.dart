@@ -77,6 +77,7 @@ class ProgressService {
   DateTime? get queuedWordsLastUpdated => _queuedWordsLastUpdated;
   final ValueNotifier<int> toLearnCountNotifier = ValueNotifier<int>(0);
   final Map<int, String> _preferredImages = {};
+  final Map<String, String> _preferredSenseImages = {};
   Set<int> _pendingSyncWordIds = {};
   final ValueNotifier<int> pendingSyncCountNotifier = ValueNotifier<int>(0);
 
@@ -115,6 +116,7 @@ class ProgressService {
     _queuedWordsToLearn.clear();
     _queuedWordsLastUpdated = null;
     _preferredImages.clear();
+    _preferredSenseImages.clear();
     _pendingSyncWordIds.clear();
     pendingSyncCountNotifier.value = 0;
     toLearnCountNotifier.value = 0;
@@ -247,10 +249,33 @@ class ProgressService {
     );
   }
 
+  Future<void> _loadPreferredSenseImages() async {
+    try {
+      final file = await _getSaveFile('local_sense_images.json');
+      if (await file.exists()) {
+        final content = await file.readAsString();
+        if (content.isNotEmpty) {
+          final Map<String, dynamic> data = json.decode(content);
+          _preferredSenseImages
+            ..clear()
+            ..addAll(data.map((k, v) => MapEntry(k, v.toString())));
+        }
+      }
+    } catch (e) {
+      debugPrint('Error loading preferred sense images: $e');
+    }
+  }
+
+  Future<void> _savePreferredSenseImages() async {
+    final file = await _getSaveFile('local_sense_images.json');
+    await file.writeAsString(json.encode(_preferredSenseImages));
+  }
+
   Future<void> init({bool attachSync = true}) async {
     await _loadKnownWords();
     await _loadToLearnWords();
     await _loadPreferredImages();
+    await _loadPreferredSenseImages();
     await _loadPendingSync();
     final file = await _getSaveFile('local_progress.json');
     if (await file.exists()) {
@@ -298,6 +323,7 @@ class ProgressService {
       await _loadKnownWords();
       await _loadToLearnWords();
       await _loadPreferredImages();
+      await _loadPreferredSenseImages();
       await _loadPendingSync();
       final pFile = await _getSaveFile('local_progress.json');
       if (await pFile.exists()) {
@@ -332,6 +358,7 @@ class ProgressService {
     List<dynamic>? cloudQueuedWords,
     String? cloudQueuedWordsLastUpdated,
     Map<String, dynamic>? cloudPreferredImages,
+    Map<String, dynamic>? cloudPreferredSenseImages,
   }) {
     int updatedFromCloud = 0;
     int keptLocalNewer = 0;
@@ -489,6 +516,18 @@ class ProgressService {
       }
     }
 
+    if (cloudPreferredSenseImages != null) {
+      for (final entry in cloudPreferredSenseImages.entries) {
+        final key = entry.key.toString().trim();
+        final val = entry.value?.toString().trim() ?? '';
+        if (key.isNotEmpty &&
+            val.isNotEmpty &&
+            !_preferredSenseImages.containsKey(key)) {
+          _preferredSenseImages[key] = val;
+        }
+      }
+    }
+
     return SyncMergeResult(
       cloudEntriesProcessed: cloudProgressMap?.length ?? 0,
       localUpdatedFromCloud: updatedFromCloud,
@@ -503,6 +542,7 @@ class ProgressService {
     await _saveKnownWords();
     await _saveToLearnWords();
     await _savePreferredImages();
+    await _savePreferredSenseImages();
     await savePendingSync();
   }
 
@@ -723,5 +763,54 @@ class ProgressService {
     _preferredImages[wordId] = imageUrl;
     await _savePreferredImages();
     SyncService().pushPreferredImage(wordId, imageUrl);
+  }
+
+  Map<String, String> get preferredSenseImages =>
+      Map.unmodifiable(_preferredSenseImages);
+
+  String? getPreferredSenseImage(int wordId, String senseId) =>
+      _preferredSenseImages['$wordId:$senseId'];
+
+  Map<String, String> getSenseImageOverridesForWord(int wordId) {
+    final prefix = '$wordId:';
+    return Map.fromEntries(
+      _preferredSenseImages.entries.where((e) => e.key.startsWith(prefix)),
+    );
+  }
+
+  Future<void> setPreferredSenseImage(
+    int wordId,
+    String senseId,
+    String? imageUrl,
+  ) async {
+    final targetKey = '$wordId:$senseId';
+    final cleanUrl = imageUrl?.trim() ?? '';
+    if (cleanUrl.isEmpty) {
+      _preferredSenseImages.remove(targetKey);
+      await _savePreferredSenseImages();
+      SyncService().pushPreferredSenseImage(wordId, senseId, null);
+      return;
+    }
+
+    // Reassign cleanly if this same image was previously pinned to another sense of the same word.
+    final prefix = '$wordId:';
+    final clearedSenseIds = <String>[];
+    final keysToRemove = <String>[];
+    _preferredSenseImages.forEach((k, v) {
+      if (k.startsWith(prefix) && k != targetKey && v.trim() == cleanUrl) {
+        keysToRemove.add(k);
+        clearedSenseIds.add(k.substring(prefix.length));
+      }
+    });
+    for (final k in keysToRemove) {
+      _preferredSenseImages.remove(k);
+    }
+
+    _preferredSenseImages[targetKey] = cleanUrl;
+    await _savePreferredSenseImages();
+    for (final oldSenseId in clearedSenseIds) {
+      SyncService().pushPreferredSenseImage(wordId, oldSenseId, null);
+    }
+    SyncService().pushPreferredSenseImage(wordId, senseId, cleanUrl);
   }
 }

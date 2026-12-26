@@ -121,6 +121,50 @@ def main():
     }
     concept_only_wids = concept_all_wids - stock_wids
 
+    cols_img = {r[1] for r in cur.execute("PRAGMA table_info(word_images)").fetchall()}
+    multi_sense_image_words = 0
+    gloss_matched_sense_images = 0
+    if "sense_index" in cols_img and "source" in cols_img:
+        multi_sense_image_words = int(
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT word_id
+                    FROM word_images
+                    WHERE length(trim(coalesce(original_url, ''))) > 0
+                      AND coalesce(source, '') != 'concept_card'
+                      AND coalesce(sense_index, 0) >= 0
+                    GROUP BY word_id
+                    HAVING COUNT(DISTINCT coalesce(sense_index, 0)) >= 2
+                )
+                """
+            ).fetchone()[0]
+        )
+        gloss_matched_sense_images = int(
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM word_images
+                WHERE length(trim(coalesce(original_url, ''))) > 0
+                  AND coalesce(source, '') LIKE '%_sense'
+                """
+            ).fetchone()[0]
+        )
+    elif "sense_index" in cols_img:
+        multi_sense_image_words = int(
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT word_id
+                    FROM word_images
+                    WHERE length(trim(coalesce(original_url, ''))) > 0
+                      AND coalesce(sense_index, 0) >= 0
+                    GROUP BY word_id
+                    HAVING COUNT(DISTINCT coalesce(sense_index, 0)) >= 2
+                )
+                """
+            ).fetchone()[0]
+        )
+
     top5k_ids = {r[0] for r in cur.execute("SELECT id FROM words WHERE rank <= 5000")}
 
     enr_usage = set()
@@ -361,6 +405,8 @@ def main():
             "2_plus_images": multi_img,
             "stock_or_wiki_words": len(stock_wids),
             "concept_card_only_words": len(concept_only_wids),
+            "words_with_multi_sense_images": multi_sense_image_words,
+            "gloss_matched_sense_images": gloss_matched_sense_images,
         },
         "field_coverage": {
             "synonyms": len(syn_wids),
@@ -415,6 +461,7 @@ def main():
         f"- 1 Image: **{single_img}** / {total}",
         f"- 2+ Images: **{multi_img}** / {total}",
         f"- Stock/Wiki Photos: **{len(stock_wids)}** | Concept-Card-Only: **{len(concept_only_wids)}**",
+        f"- Multi-Sense Image Words: **{multi_sense_image_words}** | Gloss-Matched Sense Images: **{gloss_matched_sense_images}**",
         "",
         "### Top 5,000 Core Enrichment",
         f"- Images: **{len(image_wids & top5k_ids)}** / {len(top5k_ids)} (`{len(stock_wids & top5k_ids)}` photo, `{len(concept_only_wids & top5k_ids)}` concept card)",
