@@ -837,8 +837,11 @@ class _WordViewScreenState extends State<WordViewScreen>
         print('Error loading video on Android: $e');
         if (mounted) {
           setState(() {
-            _playingVideo = null;
-            _videoError = 'Could not load video. Please try again.';
+            _playingVideo = video;
+            _videoError = AppStrings.t(
+              'Could not load video in-app. Open in YouTube instead.',
+              'Impossible de lire la vidéo ici. Ouvrez-la sur YouTube.',
+            );
           });
         }
       }
@@ -2819,9 +2822,9 @@ class _WordViewScreenState extends State<WordViewScreen>
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Playing Video',
-                    style: TextStyle(
+                  Text(
+                    AppStrings.t('Playing Video', 'Lecture en cours'),
+                    style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
@@ -2835,15 +2838,16 @@ class _WordViewScreenState extends State<WordViewScreen>
                           Uri.parse(
                             'https://www.youtube.com/watch?v=${video.youtubeId}&t=${video.startTimeMs ~/ 1000}s',
                           ),
+                          mode: LaunchMode.externalApplication,
                         ),
                         icon: const Icon(
                           Icons.open_in_browser,
                           color: Colors.blueAccent,
                           size: 20,
                         ),
-                        label: const Text(
-                          'Open in Browser',
-                          style: TextStyle(color: Colors.blueAccent),
+                        label: Text(
+                          AppStrings.t('Open in Browser', 'Ouvrir dans le navigateur'),
+                          style: const TextStyle(color: Colors.blueAccent),
                         ),
                         style: TextButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2858,9 +2862,9 @@ class _WordViewScreenState extends State<WordViewScreen>
                           color: Colors.white,
                           size: 20,
                         ),
-                        label: const Text(
-                          'Close',
-                          style: TextStyle(color: Colors.white),
+                        label: Text(
+                          AppStrings.t('Close', 'Fermer'),
+                          style: const TextStyle(color: Colors.white),
                         ),
                         style: TextButton.styleFrom(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2890,10 +2894,31 @@ class _WordViewScreenState extends State<WordViewScreen>
                           ? Center(
                               child: Padding(
                                 padding: const EdgeInsets.all(16),
-                                child: Text(
-                                  _videoError!,
-                                  style: const TextStyle(color: Colors.white70),
-                                  textAlign: TextAlign.center,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _videoError!,
+                                      style: const TextStyle(color: Colors.white70),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    ElevatedButton.icon(
+                                      onPressed: () => launchUrl(
+                                        Uri.parse(
+                                          'https://www.youtube.com/watch?v=${video.youtubeId}&t=${video.startTimeMs ~/ 1000}s',
+                                        ),
+                                        mode: LaunchMode.externalApplication,
+                                      ),
+                                      icon: const Icon(Icons.open_in_new, size: 18),
+                                      label: Text(
+                                        AppStrings.t(
+                                          'Open in YouTube',
+                                          'Ouvrir sur YouTube',
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             )
@@ -2931,6 +2956,37 @@ class _WordViewScreenState extends State<WordViewScreen>
                         ),
                       ),
                     ),
+                    if (video.title.trim().isNotEmpty &&
+                        video.title.trim() != 'Vidéo')
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(12, 24, 12, 10),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withOpacity(0.82),
+                              ],
+                            ),
+                          ),
+                          child: Text(
+                            video.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.25,
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),

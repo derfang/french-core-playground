@@ -268,7 +268,9 @@ def main():
             (wid,),
         ).fetchall()
         videos_str_list = [
-            f"{vid}|{v_title}|{sub_raw}|{yt_id}|{s_ms}-{e_ms}"
+            f"{vid}|{(v_title or '').replace('|', '-').replace(chr(13), ' ').replace(chr(10), ' ').strip()}|"
+            f"{(sub_raw or '').replace('|', '-').replace(chr(13), ' ').replace(chr(10), ' ').strip()}|"
+            f"{yt_id}|{s_ms}-{e_ms}"
             for vid, yt_id, v_title, s_ms, e_ms, sub_raw in v_rows
         ]
 

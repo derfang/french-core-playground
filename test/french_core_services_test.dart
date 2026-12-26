@@ -585,5 +585,20 @@ void main() {
         'https://example.com/custom.jpg',
       );
     });
+
+    test('WordVideo.fromString parses sanitized title, timing, and subtitle segments', () {
+      const raw =
+          '7|TEDx - Le pouvoir des mots|0-2400╣Bonjour à tous !■2500-5100╣C\'est une maison magnifique.|dQw4w9WgXcQ|12000-28000';
+      final video = WordVideo.fromString(raw);
+      expect(video.title, 'TEDx - Le pouvoir des mots');
+      expect(video.youtubeId, 'dQw4w9WgXcQ');
+      expect(video.startTimeMs, 12000);
+      expect(video.segments.length, 2);
+      expect(video.segments[0].startMs, 0);
+      expect(video.segments[0].endMs, 2400);
+      expect(video.segments[0].text, 'Bonjour à tous !');
+      expect(video.segments[1].text, 'C\'est une maison magnifique.');
+      expect(video.subtitles, contains('Bonjour à tous !'));
+    });
   });
 }
