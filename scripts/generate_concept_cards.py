@@ -35,16 +35,38 @@ PALETTES = {
     "verbe": ((30, 27, 75), (67, 56, 202), (167, 139, 250)),
     "adjectif": ((12, 54, 60), (17, 94, 89), (45, 212, 191)),
     "adverbe": ((66, 38, 12), (120, 53, 15), (251, 191, 36)),
+    "pronom": ((49, 24, 72), (88, 28, 135), (192, 132, 252)),
+    "préposition": ((17, 45, 78), (30, 64, 175), (96, 165, 250)),
+    "conjonction": ((20, 56, 48), (21, 128, 61), (74, 222, 128)),
+    "article": ((55, 48, 20), (113, 63, 18), (250, 204, 21)),
+    "interjection": ((76, 29, 36), (136, 19, 55), (251, 113, 133)),
     "default": ((15, 23, 42), (30, 41, 59), (56, 189, 248)),
 }
 
 
 def pick_palette(pos_fr: str, gender: str):
-    if pos_fr == "nom":
+    low = (pos_fr or "").strip().lower()
+    if low == "nom":
         if gender == "f":
             return PALETTES["n.f."]
         return PALETTES["n.m."]
-    return PALETTES.get(pos_fr or "", PALETTES["default"])
+    if low.startswith("verbe"):
+        return PALETTES["verbe"]
+    if low.startswith("adjectif"):
+        return PALETTES["adjectif"]
+    if low.startswith("adverbe"):
+        return PALETTES["adverbe"]
+    if low.startswith("pronom"):
+        return PALETTES["pronom"]
+    if low.startswith("préposition") or low.startswith("preposition"):
+        return PALETTES["préposition"]
+    if low.startswith("conjonction"):
+        return PALETTES["conjonction"]
+    if low.startswith("article") or low.startswith("déterminant"):
+        return PALETTES["article"]
+    if low.startswith("interjection") or low.startswith("onomatop"):
+        return PALETTES["interjection"]
+    return PALETTES["default"]
 
 
 def load_font(size: int, bold: bool = False):
@@ -172,7 +194,6 @@ def main():
             SELECT id, lemma, badge, ipa, short_meaning, primary_pos_fr, gender, rank
             FROM words
             WHERE rank <= ?
-              AND primary_pos_fr IN ('nom', 'verbe', 'adjectif', 'adverbe')
             ORDER BY rank ASC
             """,
             (args.max_rank,),
@@ -182,7 +203,6 @@ def main():
             """
             SELECT id, lemma, badge, ipa, short_meaning, primary_pos_fr, gender, rank
             FROM words
-            WHERE primary_pos_fr IN ('nom', 'verbe', 'adjectif', 'adverbe')
             ORDER BY rank ASC
             """
         ).fetchall()

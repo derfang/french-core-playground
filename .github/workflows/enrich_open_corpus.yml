@@ -1,0 +1,92 @@
+name: French Core Open-Corpus & Concept Card Boost
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-fr-database
+  cancel-in-progress: false
+
+jobs:
+  open-corpus-boost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          pip install requests cryptography huggingface_hub pillow
+
+      - name: Download master_fr.db from database-latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data_cache
+          gh release download database-latest --pattern "master_fr.db" --dir data_cache
+
+      - name: Boost French Wikiquote (Themes + Extra Authors) & Widened Tatoeba Audio
+        run: |
+          python scripts/enrich_open_corpus.py --db data_cache/master_fr.db
+
+      - name: Generate Concept Cards for All Remaining Zero-Image Words (Including Grammar Words)
+        run: |
+          python scripts/generate_concept_cards.py --db data_cache/master_fr.db --max-rank 0 --limit 1500
+
+      - name: Mirror New Images Encrypted to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/mirror_media_hf.py --workers 4
+
+      - name: Export Cloud-First Encrypted API Payloads & Version Index
+        env:
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/export_bundle.py --bundled-limit 0 --api-out-dir api_out
+
+      - name: Verify Dataset Integrity
+        env:
+          API_ENC_KEY: ${{ secrets.API_ENC_KEY }}
+          API_ENC_IV: ${{ secrets.API_ENC_IV }}
+        run: |
+          python scripts/verify_dataset.py --api-dir api_out
+
+      - name: Publish Encrypted Words, Manifest & Versions to api Branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf /tmp/api_publish
+          mkdir -p /tmp/api_publish
+          cp -r api_out/words /tmp/api_publish/words
+          cp api_out/manifest.json /tmp/api_publish/manifest.json
+          cp api_out/versions.bin /tmp/api_publish/versions.bin
+          git checkout --orphan api-publish
+          git rm -rf --quiet . || true
+          mv /tmp/api_publish/words ./words
+          mv /tmp/api_publish/manifest.json ./manifest.json
+          mv /tmp/api_publish/versions.bin ./versions.bin
+          git add words manifest.json versions.bin
+          git commit -m "api: open-corpus Wikiquote/Tatoeba boost and 100% image coverage"
+          git push --force origin HEAD:api
+          rm -rf words manifest.json versions.bin api_out
+          git checkout -f main
+
+      - name: Update database-latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BODY=$(cat data_cache/audit_report.md)
+          gh release upload database-latest data_cache/master_fr.db data_cache/audit_report.json data_cache/audit_report.md --clobber
+          gh release edit database-latest --notes "$BODY"
