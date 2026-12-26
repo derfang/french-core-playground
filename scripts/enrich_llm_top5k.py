@@ -304,7 +304,7 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int, str]:
     use_thinking = "2.5" not in model.lower()
     use_schema = True
     transient_codes = (500, 502, 503, 504)
-    backoffs = (8.0, 16.0)
+    backoffs = (30.0, 60.0)
     transient_attempt = 0
 
     while True:
@@ -328,8 +328,11 @@ def call_gemini(api_key: str, model: str, prompt: str) -> tuple[str, int, str]:
                 headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 params={"key": api_key},
                 json=payload,
-                timeout=210,
+                timeout=240,
             )
+        except requests.Timeout as exc:
+            print(f"  Gemini timeout ({exc.__class__.__name__}); skipping retry to avoid double-spending RPD.")
+            return ("", 504, "READ_TIMEOUT")
         except requests.RequestException as exc:
             if transient_attempt < len(backoffs):
                 wait = backoffs[transient_attempt]
@@ -475,7 +478,7 @@ def main():
     parser = argparse.ArgumentParser(description="Deep multi-sense Gemini Helium enrichment across all 21k words.")
     parser.add_argument("--db", default=DB_PATH)
     parser.add_argument("--max-rank", type=int, default=0, help="0 = all words ordered by rank ASC")
-    parser.add_argument("--batch-size", type=int, default=10)
+    parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--max-requests", type=int, default=18)
     parser.add_argument("--delay", type=float, default=13.0)
     parser.add_argument("--model", default=os.environ.get("GEMINI_MODEL", ""))
